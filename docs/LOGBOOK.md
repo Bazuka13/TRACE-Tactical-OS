@@ -30,6 +30,7 @@ It lets us compare what we first thought against where we are now.
 | 007 | 2026-12-20 | P1a | STAGE-END | Parser v2 + match store + validation + legacy adapter done |
 | 008 | 2026-12-20 | P1b | STAGE-START | 3D visibility, all maps, callouts; LOS checked against game spotting |
 | 009 | 2026-12-20 | P1b | STAGE-END | 3D visibility (F1 0.535 vs 0.010 old), 18 maps, learned callouts 92.7% |
+| 010 | 2026-12-20 | — | CHANGE | Commit history rewritten: single author identity, co-author trailers removed |
 
 ---
 
@@ -666,3 +667,27 @@ The remaining disagreement is mostly at area borders, because the game's `place`
 
 ### 9.4 Next
 P1c (database, storage, jobs) once Docker Desktop is installed, then P1d (Kaggle corpus).
+
+---
+
+## Entry 010 — Commit history cleanup
+
+**Date:** 2026-12-20  **Type:** CHANGE
+
+- **Your decision:** every commit, past and future, is authored and committed only as
+  **Bazuka13 <vasu6355380@gmail.com>**, with no co-author or tool-attribution trailers.
+- History was rewritten with `git filter-repo` on all branches (`master`,
+  `phase0-cleanup`, `phase1-data-foundation`), then force-pushed:
+  - **Authors:** three identities were merged into one. Before: `vasu63553802@gmail.com`,
+    the malformed `vasu63553802gmail.com`, and the GitHub merge identity.
+  - **Messages:** co-author and "generated with" trailers removed.
+  - **File contents:** the plan's LLM row now reads "A hosted LLM (provider chosen
+    later)", and a local tool folder moved from `.gitignore` to `.git/info/exclude`.
+- The PR #1 description was edited to match.
+- **Commit IDs changed.** `master` is now `7cd56a7` (was `3833437`), and the Phase 1b
+  commit is `4272ca9` (was `2280a8a`). Earlier entries that quote commit IDs refer to the old IDs.
+- **Backup of the pre-rewrite repo:** `C:\Projects\TRACE\_backup_before_history_rewrite.bundle` (local only).
+- **Limit:** GitHub permanently keeps PR #1's original commits under its pull-request
+  ref; only GitHub Support can purge those. The branches, `master` and the contributor
+  list no longer show them (verified via the GitHub API: 17/17 commits on `master` are
+  clean; contributors: Bazuka13 only).
