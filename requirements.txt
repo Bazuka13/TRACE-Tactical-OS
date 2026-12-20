@@ -1,5 +1,5 @@
 # Local development: core library (editable) + API server + training/test tools
--e packages/tracecore[parse,geometry,dev]
+-e packages/tracecore[parse,geometry,corpus,dev]
 -e packages/traceplatform
 fastapi
 uvicorn[standard]

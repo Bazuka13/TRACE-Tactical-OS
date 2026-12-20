@@ -33,6 +33,8 @@ It lets us compare what we first thought against where we are now.
 | 010 | 2026-12-20 | — | CHANGE | Commit history rewritten: single author identity, co-author trailers removed |
 | 011 | 2026-12-20 | P1c | STAGE-START | Database, object storage and background jobs |
 | 012 | 2026-12-20 | P1c | STAGE-END | Postgres + S3 + Redis jobs; upload -> worker -> ready, verified in containers |
+| 013 | 2026-12-20 | P1d | STAGE-START | Corpus growth: Kaggle builder over the gated HF cs2dem dataset |
+| 014 | 2026-12-20 | P1d | PROGRESS | Corpus tooling + Kaggle notebook done and tested; waiting on account setup |
 
 ---
 
@@ -796,3 +798,92 @@ Docker Desktop is installed: engine 29.10.2, Compose v5.8.1, Linux/amd64 contain
 
 ### 12.4 Next
 **P1d:** grow the corpus with Kaggle notebooks (download → parse → keep the store → delete the demo).
+
+---
+
+## Entry 013 — P1d start: corpus growth (Kaggle)
+
+**Date:** 2026-12-20  **Type:** STAGE-START  **Phase:** P1d  **Branch:** `phase1-data-foundation`
+
+### 13.1 Source investigation
+- `KEDevO/CounterQuant-CS2-Demos` (suggested earlier) **no longer exists**: the
+  author's only remaining dataset is unrelated. That search result was stale.
+- **Chosen source: Hugging Face `PriceWang/cs2dem`** ("CS2 Tournament Demo Dataset"):
+  - 1,678 `.rar` archives, one per series (bo1/bo3/bo5), grouped by event folder
+    (e.g. `betboom-dacha-belgrade-2024/...`)
+  - covers S-tier tournaments (per Liquipedia), sourced from HLTV.org; over 1 TB in total
+  - last updated 2026-12-15; about 10k downloads
+  - **Gated, manual approval:** you must request access with your Hugging Face account.
+  - **Licence: unknown.** The demos are HLTV/Valve GOTV recordings. Using them to build an
+    internal training corpus is the norm in CS analytics research, but **commercial use of
+    models trained on them needs a legal check** before launch. Recorded as an open risk.
+
+### 13.2 Design
+- **New `tracecore.corpus` package:**
+  - Sources: Hugging Face dataset (via `huggingface_hub`, resumable, token from `HF_TOKEN`) or a local folder.
+  - Archive extraction: `.rar`/`.zip`/`.7z`/`.gz`/`.bz2`, using whichever tool exists (`7z`, `unrar`, `bsdtar`/Windows `tar`, Python for zip/gz/bz2).
+  - Builder: archive → demos → for each demo: SHA-256 dedupe → parse → validate → 3D visibility → store →
+    manifest row → **delete the demo**. It has a time budget so a Kaggle session stops cleanly and can resume on the next run.
+  - **Corpus manifest** (`manifest.csv`), one row per map, with source, event, series,
+    map, teams, score, rounds, game patch, parser version, validation, store size and SHA-256.
+    P4 will use event/date for leak-free and time-based splits.
+  - **Import:** an output zip from Kaggle → `data/matches/` + merged manifest (deduped by SHA-256) → learned callout indexes rebuilt per map.
+- **Kaggle notebook** (`notebooks/kaggle_corpus_builder.ipynb`): installs TRACE from GitHub,
+  fetches map assets, reads `HF_TOKEN` from Kaggle Secrets, builds N series with a time budget,
+  and zips the stores (about 5 MB per map) for download.
+- **Target:** about 100 maps first, spread across the map pool (pro series naturally cover all maps).
+
+### 13.3 Your one-time setup (can't be automated)
+1. Request access on https://huggingface.co/datasets/PriceWang/cs2dem and wait for approval.
+2. Create a Hugging Face **read** token.
+3. Kaggle account with **phone verification** (needed for notebook internet access). Add
+   the token as a Kaggle Secret named `HF_TOKEN`.
+
+### 13.4 Exit criteria
+- The builder and import are tested locally on real demos, including archive extraction and
+  dedupe against the 18 existing matches.
+- The notebook is ready to run on Kaggle.
+- The corpus manifest includes the existing 18 local matches.
+
+---
+
+## Entry 014 — P1d progress: corpus tooling and Kaggle notebook ready
+
+**Date:** 2026-12-20  **Type:** PROGRESS  **Phase:** P1d
+
+### 14.1 Built
+- **`tracecore.corpus`:**
+  - `extract.py`: .rar/.7z via `7z`/`unrar`/`bsdtar` (Windows `tar.exe` is bsdtar); .zip/.gz/.bz2 in Python; rejects unsafe archive paths.
+  - `sources.py`: Hugging Face dataset items (resumable `hf_hub_download`, `HF_TOKEN`) and local
+    folders; `spread()` orders series round-robin across events for diversity.
+  - `build.py`: builder with SHA-256 dedupe, per-demo failure isolation, a time budget, resume
+    via the manifest, and demo deletion. Also `package()` (zip of valid stores + manifest),
+    `import_bundle()` (dedupe on import), and `rebuild_from_stores()`.
+  - `manifest.py`: one row per map (23 columns: source, event, year, series, map, teams, score,
+    rounds, patch, parser version, validity, warnings, error, duplicate_of, store size).
+  - CLI: `python -m tracecore.corpus list | build | package | import | index | stats | places`.
+- **`notebooks/kaggle_corpus_builder.ipynb`** (8 cells): installs TRACE from GitHub plus
+  `libarchive-tools`, reads `HF_TOKEN` from Kaggle Secrets, fetches meshes, takes `N_SERIES`
+  archives spread across events, builds with a 10.5 h budget, and writes `trace_corpus_<stamp>.zip`
+  + `manifest.csv` to the Output tab (resumable). `notebooks/kernel-metadata.json` is for pushing via the Kaggle CLI.
+- New optional extra `tracecore[corpus]` (`huggingface_hub`). The Kaggle CLI is installed locally.
+
+### 14.2 Tested
+- **Builder on local archives:**
+  - a 7z unpacked via bsdtar and a zip, each parsed with 3D visibility (12–14 s per map)
+  - a duplicate demo was detected by SHA-256 and skipped; source files were left untouched
+- **Package → import:** 2 maps = 6.4 MB (about 3.2 MB per map). Import into an empty home adds
+  both; importing again adds 0; importing into the real data dedupes both against the
+  existing stores.
+- **Manifest of local data:** 21 stores = **17 unique usable Mirage maps** + 4 duplicates
+  (Match16 and the 3 platform test uploads).
+- Tests: `tests/test_corpus.py` (6 new). Full suite: **80 passed**.
+
+### 14.3 Blocked on your account steps
+1. Hugging Face access to `PriceWang/cs2dem` (manual approval by the dataset owner)
+2. A Hugging Face read token
+3. Kaggle phone verification
+4. Kaggle Secret `HF_TOKEN`
+5. Kaggle API key at `%USERPROFILE%\.kaggle\kaggle.json`
+
+After that, the notebook is pushed and run via the Kaggle CLI from this machine, and its output imported.
