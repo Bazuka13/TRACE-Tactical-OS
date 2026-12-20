@@ -26,6 +26,8 @@ It lets us compare what we first thought against where we are now.
 | 003 | 2026-12-19 | P0 | STAGE-START | Phase 0: clean up, rebrand, restructure |
 | 004 | 2026-12-19 | P0 | STAGE-END | Phase 0 done: TRACE-only monorepo, fixes, CI |
 | 005 | 2026-12-20 | P0 | ISSUE | Pushed Phase 0 (PR #1); GitHub CI blocked by account billing lock; paused |
+| 006 | 2026-12-20 | P1 | STAGE-START | Phase 1: data foundation (sub-stages P1a–P1d) |
+| 007 | 2026-12-20 | P1a | STAGE-END | Parser v2 + match store + validation + legacy adapter done |
 
 ---
 
@@ -394,3 +396,146 @@ The CI Python job passed in a fresh clone of `phase0-cleanup` with a new Python
 
 The web job (`npm run build`) was already verified locally in Entry 004. Phase 0
 is verified; only GitHub's own CI run is still pending on the billing lock.
+
+---
+
+## Entry 006 — Phase 1 start: data foundation
+
+**Date:** 2026-12-20  **Type:** STAGE-START  **Phase:** P1  **Base:** `master` @ `3833437` (PR #1 merged)  **Branch:** `phase1-data-foundation`
+
+### 6.1 What we found in the demo files (exploration with demoparser2 0.42)
+Probing Match01 showed much more usable data than the current pipeline keeps.
+- **Events available:**
+  - kills: weapon, headshot, wallbang, through smoke, flash-assisted, no-scope, attacker in air or blind, distance
+  - damage, every shot fired, grenade throws
+  - smoke detonate **and expire** (real duration instead of a fixed 18 s)
+  - molotov burn start/expire
+  - flash and HE detonation positions
+  - bomb plant (with site), explode, pickup and drop
+  - **every purchase** with cost
+  - round end **reason**
+- **Per-tick properties available:**
+  - Z height and pitch
+  - helmet, defuse kit
+  - current and round-start equipment value
+  - flash duration (there is no `player_blind` event)
+  - scoped, ducking, walking
+  - full inventory
+  - team clan name, player name
+  - **callout name** (`last_place_name`, e.g. "BombsiteA", "House")
+  - bomb zone, defusing
+  - scoreboard totals
+- **The game's own visibility signal:** `approximate_spotted_by` / `spotted` list,
+  for every player, which enemies currently spot them. It's sparse (about 1% of
+  player-frames), but it's ground truth we can use to **check our line-of-sight
+  model** and as a training signal.
+- Not available: player velocity props (they come back empty), so velocity stays derived from positions.
+
+### 6.2 Sub-stages
+| Sub-stage | Scope | Depends on |
+|---|---|---|
+| **P1a** (now) | **Parser v2:** a per-match store `data/matches/<match_id>/` with `meta.json`, roster, rounds (winner, reason, plant/defuse/explode, score, equipment), rich frames, kills, damage, shots, grenades, smoke/molotov areas with real durations, flashes, bomb events, purchases, spotting. Plus a validation report per match, a **legacy adapter** that rebuilds the current `data/ticks` format so the existing features and models keep working, a CLI, and tests. | — |
+| P1b | 3D visibility from map geometry, all active-duty maps (radar images + metadata), callout areas; check LOS against the game's spotting signal | P1a; network download of map geometry |
+| P1c | Storage and jobs: DB schema (SQLAlchemy, SQLite for dev / Postgres for prod), storage abstraction (local / S3), background job runner for uploads | P1a; Docker/Postgres/Redis available, or dev fallbacks |
+| P1d | Corpus growth: a dataset manifest and batch ingest for hundreds of demos | P1a; a **demo source you choose** |
+
+### 6.3 Design decisions
+- The v2 store is **additive**: the existing `data/ticks`, `data/features` and the
+  models keep working unchanged through the legacy adapter. That adapter is
+  regression-checked against the current tick files.
+- The frame rate stays at 10.67 Hz (every 6th tick) for frames, while events keep
+  full 64-tick precision, as planned in §4.2.
+- Coordinates are stored in **world units** (X, Y, Z) in v2. Radar-normalised
+  coordinates are derived on demand, so multi-map and 3D work isn't locked to 2D.
+- Every match gets a `parser_version`, so stores can be rebuilt when the parser changes.
+
+### 6.4 P1a exit criteria
+- All 18 local demos parse into v2 stores.
+- Validation reports have no errors.
+- The legacy adapter reproduces the existing tick files for the checked matches.
+- Tests pass.
+
+---
+
+## Entry 007 — P1a complete: parser v2, match store, validation, legacy adapter
+
+**Date:** 2026-12-20  **Type:** STAGE-END  **Phase:** P1a  **Branch:** `phase1-data-foundation`
+
+### 7.1 What was built
+New subpackage `tracecore.parse`:
+- `demo.py`: `parse_demo(path)` → `MatchData` with 12 tables:
+  - rounds, frames, roster
+  - kills, damage, shots
+  - grenades, throws, utility, flashes
+  - bomb, purchases
+- `store.py`: writes and reads `data/matches/<match_id>/` (`meta.json`, `<table>.parquet`, `validation.json`).
+- `validate.py`: per-match errors, warnings and stats. Checks:
+  - every frame has 10 players and frame ticks are evenly spaced
+  - positions and angles are finite, HP and armor in range, positions inside the radar
+  - round sequence, team/side mapping and final score
+  - kill ↔ frame agreement and utility end detection
+- `legacy.py`: rebuilds the original `data/ticks` + aux files from the store, so features, labels, models and the replay server run unchanged.
+- CLI: `python -m tracecore.parse [demos] [--legacy] [--force]`. It skips matches already parsed with the current parser version.
+- Tests: `tests/test_parse.py` covers round windows, purchase lead time, exact Steam ID mapping, the spotting bitmask, every stored match being valid, and the legacy adapter reproducing the tick files.
+
+Every match `meta.json` carries: parser version `2.0.0`, the source file's SHA-256 (used for dedupe), real team names, final score, and parse time.
+
+### 7.2 Results on the 18 local demos
+- **18/18 parsed, 0 errors.** Total 903 s (28–83 s per demo). The store is 81 MB.
+- **Totals:**
+
+  | Item | Count |
+  |---|---|
+  | Rounds | 378 |
+  | Frames | 338,951 |
+  | Kills | 2,489 |
+  | Damage events | 9,763 |
+  | Shots | 52,986 |
+  | Grenade detonations | 7,839 |
+  | Blinds | 4,069 |
+  | Purchases | 25,322 |
+  | Smoke/molotov areas | 4,275 |
+- **Legacy adapter: 18/18 matches reproduce the original tick files exactly**
+  (within float rounding, max diff 1.5e-5 on yaw).
+- Kill ↔ frame agreement: 100% of checkable kills show the victim dead in the
+  next frame. 227 kills (9%) end a round before the next frame and aren't checkable.
+- Real smoke duration median is **22.06 s**; the old pipeline assumed 18 s.
+  Molotovs run 0.8–7 s (put out by smokes).
+- The game's spotting signal is present in 6.1% of player-frames on average.
+- Full test suite: **60 passed**.
+
+### 7.3 Data findings
+- **Duplicate demo:** `Match16_new_kappa-bar-vs-megoshort-m2-mirage.dem` is byte-identical
+  (same SHA-256) to `kappa-bar-vs-megoshort-m2-mirage.dem`. Neither is in
+  `splits.csv`, so the models weren't affected. P1d must dedupe by hash.
+- **Incomplete matches:**
+  - Match06 ends 12–6 and Match13 ends 9–12, so their demos stop before the final round.
+  - `regain-vs-wanted-goons` has only 15 rounds.
+  
+  They're flagged as warnings and remain usable.
+
+### 7.4 Bugs found and fixed during P1a
+1. Steam IDs in events were converted through float, which loses digits on 17-digit
+   IDs, so about 26% of damage events lost their attacker or victim. Fixed with
+   exact string mapping and a regression test.
+2. Gap filling filled *every* missing value: dead players inherited their last
+   weapon. It now fills only rebuilt rows and copies the previous real row as-is,
+   the same semantics as the original ingest.
+3. Smoke/molotov end matching picked up later events because the game reuses entity
+   IDs (one smoke "lasted" 1,153 s). Matching is now limited to 30 s for smokes and
+   12 s for molotovs, and capped at round end.
+
+### 7.5 Incident: local generated data deleted, then restored
+Phase 0 untracked `data/ticks`, `data/features` and `data/labels`. Pulling the
+merged `master` therefore deleted those files from disk (git removes files that a
+pulled commit stops tracking). Demos and videos were not affected (never tracked).
+All 64 tick, 32 feature and 14 label files were restored from commit `454ee0c` with
+`git restore --source=454ee0c --worktree`. They are still untracked/ignored.
+**Lesson:** before checking out or pulling a commit that untracks files, back them
+up or restore them right after.
+
+### 7.6 Next (remaining P1 sub-stages)
+- **P1b:** 3D visibility from map geometry + all active-duty maps; measure LOS against the game's spotting signal.
+- **P1c:** DB schema + storage abstraction + background jobs. Docker/Postgres/Redis
+  aren't installed locally, so dev fallbacks (SQLite, local disk, in-process jobs) are needed.
+- **P1d:** corpus growth. A demo source needs your decision.

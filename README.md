@@ -29,6 +29,21 @@ models/               current baseline models (CatBoost threat, LightGBM win pro
 docs/                 plan and logbook
 ```
 
+## Match store (parser v2)
+
+`python -m tracecore.parse` writes one folder per match to `data/matches/<match_id>/`:
+
+| File | Contents |
+|---|---|
+| `meta.json` | map, teams, final score, parser version, source file hash |
+| `validation.json` | data-quality errors, warnings and stats |
+| `rounds.parquet` | start/end, winner, end reason, bomb plant site, score, side per team, equipment value |
+| `frames.parquet` | every 6th tick (10.67 Hz), 10 players: world position, angles, HP, armor, kit, money, equipment, weapon, inventory, callout place, flash, game spotting mask |
+| `roster.parquet` | slot, Steam ID, name, team |
+| `kills`, `damage`, `shots` | combat events with positions and modifiers (headshot, wallbang, through smoke, …) |
+| `grenades`, `throws`, `utility`, `flashes` | grenade detonations, smoke/molotov areas with real durations, blinds |
+| `bomb`, `purchases` | plant/defuse/explode/pickup/drop; every purchase with cost |
+
 ## How it works
 
 ```
@@ -59,7 +74,8 @@ pip install -r requirements.txt          # installs tracecore in editable mode +
 Put `.dem` files in `data/demos/`, then build the data and models:
 
 ```bash
-python -m tracecore.ingest               # demos -> data/ticks
+python -m tracecore.parse --legacy       # demos -> data/matches/<id>/ (v2 store + validation)
+                                         #   and data/ticks (format used by the models below)
 python -m tracecore.features             # ticks -> data/features
 python -m tracecore.labels               # features -> data/labels (ambush labels)
 python ml/train_ambush.py final T4       # threat model -> models/
