@@ -1,0 +1,361 @@
+# TRACE — Project Logbook
+
+A running record of what TRACE was, what we decided, what we changed, and why.
+It lets us compare what we first thought against where we are now.
+
+## How this logbook is kept
+
+- **A new entry goes in *before* every major stage starts** (what we're about to do,
+  why, expected outcome) and **after it ends** (what actually happened, numbers,
+  deviations from plan).
+- **Any significant change of direction** (architecture, model choice, scope,
+  tooling) gets its own entry with the reason, even mid-phase.
+- Entries are **append-only**. Past entries are never rewritten. If something turns
+  out wrong, a new entry corrects it and refers back to the old one by number.
+- Each entry has: number, date, phase, type (`BASELINE`, `PLAN`, `STAGE-START`,
+  `STAGE-END`, `DECISION`, `CHANGE`, `ISSUE`), summary, details, and links to commits or files.
+- The full plan lives in [TRACE_PLATFORM_PLAN.md](TRACE_PLATFORM_PLAN.md). This
+  logbook records how it evolves.
+
+## Index
+
+| # | Date | Phase | Type | Title |
+|---|---|---|---|---|
+| 001 | 2026-12-19 | — | BASELINE | Initial system: architecture, workflow, technologies, specs |
+| 002 | 2026-12-19 | — | PLAN | Initial plan of execution for the TRACE platform |
+| 003 | 2026-12-19 | P0 | STAGE-START | Phase 0: clean up, rebrand, restructure |
+| 004 | 2026-12-19 | P0 | STAGE-END | Phase 0 done: TRACE-only monorepo, fixes, CI |
+
+---
+
+## Entry 001 — Initial system baseline
+
+**Date:** 2026-12-19  **Type:** BASELINE  **Commit at time of entry:** `454ee0c` on `master`
+(origin: `github.com/Bazuka13/TRACE-Tactical-OS`, public)
+
+### 1.1 What the system was
+
+"Esports Tactical OS" began as a machine-learning course project, built under a
+constraint of classical ML only. It analyses **CS2 matches on de_mirage** from
+demo files (`.dem`), and replays rounds on a web dashboard with:
+- per-player ambush/threat risk
+- round win probability
+- SHAP-based explanations
+
+It also had an experimental video mode that reads player dots from a gameplay
+video's minimap.
+
+### 1.2 Architecture (as found)
+
+```
+ .dem demos ──► ingest.py ──► data/ticks/*.parquet (+ aux: smokes, hurt, rounds)
+                                   │
+                                   ▼
+                             features.py ──► data/features/*_players.parquet (28 feats/player/frame)
+                                   │                    *_team.parquet    (12 team feats/frame)
+                                   ▼
+                              labels.py ──► data/labels/*.parquet (ambush positives + 19x negatives)
+                                   │
+                    ┌──────────────┴──────────────┐
+                    ▼                             ▼
+          train_ambush.py (CatBoost)      train_win.py (LightGBM)
+          + isotonic calibration          + isotonic calibration
+                    └──────────────┬──────────────┘
+                                   ▼
+                    models/*.cbm, *.txt, *.joblib, *_cols.json
+                                   │
+                                   ▼
+   server.py (FastAPI) ── explain.py (SHAP → plain-language reasons, coach directives)
+     ├─ REST: /matches, /matches/{id}/rounds, /{round}/summary, /{round}/initial_frame
+     ├─ WS  : /ws/replay/{match}/{round}  (10.67 Hz frames, speed + seek control)
+     ├─ demo processing: /api/available_demos, /api/demos/process
+     ├─ CV  : /api/cv/predict_frame, /ws/cv_stream  (cv_radar_engine.py)
+     ├─ GSI : /api/gsi/live, /api/gsi/status, /api/gsi/cfg  (stores latest payload only)
+     ├─ video: /api/videos/list|upload|generate_sample, static /videos
+     ├─ academic: /api/ml/metrics, /api/ml/plots
+     └─ serves frontend/dist at /
+                                   │
+                                   ▼
+   frontend (React + Vite): App.tsx (replay suite, canvas radar, telemetry, XAI, metrics modal)
+                            VideoHub.tsx (video upload, minimap color detection, ROI calibration, sync view)
+```
+
+### 1.3 Workflow (pipeline run order)
+
+1. `python backend/ingest.py`: parses every demo in `data/demos/`. It keeps every
+   6th tick (64 → 10.67 Hz) from freeze-time end to round end, maps world
+   coordinates to 0..1 radar space, computes the team power index, forward-fills
+   dropped ticks and validates. It writes ticks plus smokes, damage and round tables.
+2. `python backend/features.py`: computes, per frame, 2D line of sight against
+   71 hand-drawn wall segments plus smokes, Voronoi territory on a 64×64 grid, the
+   support/crossfire graph (teammates within 800 units and in LOS), hidden-danger
+   score, and kinematics. It writes player and team feature tables.
+3. `python backend/labels.py`: an ambush is a damage-fight onset where (1) nobody on
+   the victim's team saw the attacker in the previous 2 s, (2) the attacker was
+   behind the victim (more than 90° off their facing), and (3) the victim lost at
+   least 50 HP within 3 s. Negatives are sampled at 19 per positive, never within
+   ±5 s of a positive.
+4. `train_ambush.py final T4` and `train_win.py`: train, then fit isotonic
+   calibration **on the validation set**.
+5. `pytest -q`: 4 test files (ingest, features, labels, splits).
+6. `uvicorn server:app --app-dir backend --port 8000` plus `npm run dev` in
+   `frontend/` (port 5173).
+7. Production: `make_bundle.py` copies selected matches and models to
+   `deploy_data/`, `npm run build`, then `docker compose -f docker-compose.prod.yml up`
+   (Caddy + API).
+
+### 1.4 Technologies
+
+| Layer | Tech (versions in local `.venv`) |
+|---|---|
+| Language | Python 3.12.7 (Dockerfile uses 3.11), TypeScript 5.5, Node 22 |
+| Parsing | demoparser2; awpy listed but unused |
+| Data | pandas 3.0.6, numpy 2.5.4, pyarrow, scipy (cKDTree, cdist, ndimage), duckdb |
+| ML | CatBoost 1.2.10, LightGBM 4.7.0, scikit-learn 1.9.1 (isotonic), SHAP 0.54.1 |
+| Deep learning | none installed (a PyTorch GNN stub exists but is not part of the pipeline); no NVIDIA GPU detected on this machine |
+| CV | Pure numpy/scipy color thresholding + greedy matching; OpenCV used only by the sample-video generator |
+| API | FastAPI 0.156.8, uvicorn, orjson |
+| Frontend | React 18.3, Vite 5.4, plain HTML5 Canvas, no router or state library; 1 JS bundle of about 260 KB |
+| Infra | Docker (python:3.11-slim), Docker Compose (dev + prod), Caddy 2 |
+| Storage | Local filesystem parquet; no database |
+
+### 1.5 Specs and numbers
+
+**Data**
+| Item | Value |
+|---|---|
+| Map coverage | de_mirage only (map metadata exists for 7 maps) |
+| Demos on disk | 18 (15 in `splits.csv`; Match16, kappa-bar and regain are not in any split) |
+| Rounds ingested | 378 |
+| Player-tick rows | 3,389,510 |
+| Team frames | 338,951 |
+| Split | 9 train / 3 val / 3 test matches (by match; tournament names separated) |
+| Labelled ambush rows | 740 total, **37 positives** (about 21 train / 5 val / 11 test); Match11 produced none |
+| Sizes | ticks 56 MB, features 294 MB, models 2.3 MB; local `.git` 4.9 GB of loose objects (GitHub: about 276 MB) |
+
+**Models**
+| Model | Features | Reported results |
+|---|---|---|
+| Ambush (CatBoost, depth 6, 1,500 iters, early stop, `scale_pos_weight` 19) | 28 (tier T4) | Val PR-AUC by tier: T1 0.559, T2 0.701, **T3 0.877**, T4 0.730. **Test:** PR-AUC 0.259 (base rate 0.05), ROC-AUC 0.783, Brier 0.042, ECE 0.027, F1 0.40 at threshold 0.21 (4 TP / 7 FN / 5 FP) |
+| Win probability (LightGBM, 31 leaves, `min_child_samples` 200) | 12 team features | Val log-loss 0.466 / ROC-AUC 0.832 (val ECE ≈ 0, meaningless because calibration was fitted on val). **Test:** log-loss 0.629, Brier 0.209, ROC-AUC 0.754, accuracy 0.662, ECE 0.070 |
+
+**Serving:** replay at 10.67 Hz per WebSocket client. SHAP is recomputed every
+5 frames in a thread. There is a 32×32 danger grid and a 64×64 territory grid per
+frame, and `MAX_CLIENTS` defaults to 5.
+
+**Tests:** 25 passed (2026-12-19).
+
+### 1.6 Known issues at baseline
+1. The README ablation table (0.284 → 0.518) contradicts the measured report, and its tier names don't match the code.
+2. The ambush dataset is far too small for reliable evaluation; the full feature set scores below T3 on validation.
+3. Win model: there is a large val→test gap (log-loss 0.466 → 0.629); calibration was fitted on the same val set that was used for early stopping.
+4. Line of sight is 2D with hand-drawn walls and Mirage only; it ignores height, boxes and windows.
+5. The video path fills unobservable features with constants (armor 1.0, team power 0.8, acceleration 0, bomb 0, …), and its explanations are canned text.
+6. Site prediction, retake odds, clutch odds and economy tiers in `server.py` are hand-written rules, not models.
+7. GSI only stores the last payload; no live inference.
+8. Security: `/api/demos/process` accepts any file path; uploads have no size limit; CORS defaults to `*`.
+9. Production: Caddy proxies only `/ws`, `/matches` and `/health`, so `/api/*` and `/videos` break behind it.
+10. Frontend: two single files (about 2,300 and 2,700 lines); academic "Faculty Proof" UI built in.
+11. Uncommitted work: 4 report scripts, 2 extra matches' ticks and features, comparison plots and JSON.
+
+---
+
+## Entry 002 — Initial plan of execution
+
+**Date:** 2026-12-19  **Type:** PLAN  **Full document:** [TRACE_PLATFORM_PLAN.md](TRACE_PLATFORM_PLAN.md)
+
+### 2.1 Direction change
+The project drops the "classical ML only" course constraint and becomes a
+**standalone product named TRACE**: a multi-service platform for three user types.
+Any suitable technique is allowed (deep learning, computer vision, OCR, LLM
+narration), as long as it earns its place against a baseline. We build on the
+existing codebase; we don't restart.
+
+### 2.2 Target users
+- **Teams / orgs:** upload demos or VODs and get full second-by-second match analysis, per-player insight, scouting and reports.
+- **Broadcasters / streamers:** a live observer feed (CS2 GSI) drives predictions and overlays for OBS/vMix, plus a control room and a viewer second-screen page.
+- **Individual players:** post-match personal analysis, trends and mistakes. No live in-match help (against game and league rules).
+
+### 2.3 Target architecture (summary)
+- Monorepo: `packages/tracecore` (parsing, features, analytics and inference library),
+  `services/api`, `services/worker`, `services/live`, `ml/`, `apps/web`,
+  `apps/overlay`, `infra/`.
+- Stack: FastAPI; PostgreSQL; Redis (jobs and pub/sub); S3/MinIO object storage;
+  parquet + DuckDB for analytics; PyTorch for training; ONNX Runtime for serving;
+  MLflow + DVC; React + TanStack Query + PixiJS + ECharts; OIDC auth (Keycloak
+  default); Docker Compose first.
+
+### 2.4 Models and analytics planned
+- **Exact analytics (no ML):** full player, round and team stats, trades, utility, economy, heatmaps, scouting.
+- **M1** win probability (rich-state GBDT), **M2** dense death/damage risk (replaces the sparse ambush label), **M3** ambush as an event subtype, **M4** site prediction, **M5 TRACE-ST** multi-task spatio-temporal transformer (shared backbone), **M6** trajectory forecast, **M7** roles, **M8** win-probability-added impact rating, **M9** highlight scoring, **M10** mistake detection.
+- Current CatBoost and LightGBM models are kept as **baselines**; a new model ships only if it beats them on a time-based held-out test.
+- **CV v2:** a minimap icon detector trained on synthetic radar renders plus real VOD frames auto-labelled from matching demos; tracking; automatic calibration; HUD OCR; linking analysis events to VOD timestamps.
+- **LLM** only phrases structured findings, and every claim links to its rounds and ticks.
+
+### 2.5 Phases (initial estimates)
+| Phase | Scope | Est. |
+|---|---|---|
+| P0 | Clean up (remove academic code and UI, dev leftovers), rebrand to TRACE, monorepo restructure, security and proxy fixes, git gc, CI | ~1 wk |
+| P1 | Data foundation: rich parser, 3D visibility, all maps, event model, Postgres + storage, worker queue, ~300 matches | 2–3 wks |
+| P2 | Exact analytics engine | ~2 wks |
+| P3 | Platform + team app **MVP** (upload demo → full analysis in < 3 min) | 3–4 wks |
+| P4 | Models v2 (TRACE-ST, WPA, roles, highlights, mistakes) + evaluation harness | 3–4 wks (overlaps P3) |
+| P5 | Live and broadcast (GSI → live inference → overlays, p95 < 250 ms) | ~3 wks |
+| P6 | Video CV v2 | ~4 wks (needs GPU) |
+| P7 | Individual player product (FACEIT import, dashboard) | 2–3 wks |
+| P8 | Hardening and scale | ongoing |
+
+Execution order: P0 → P1 → P2 → P3 (MVP), with P4 starting once P1 data exists, then P5, P6, P7.
+
+### 2.6 Assumptions recorded at start
+- CS2 only; the schema stays game-agnostic.
+- Single-server Docker Compose deployment first.
+- **No GPU on the current dev machine**, so P4 deep-model training and P6 CV need a GPU (local or rented) when we reach them.
+- Commercial-safe licences only (avoid AGPL components).
+- Demo sources are limited to user uploads and sources whose terms allow automated download.
+- The GitHub repo will be renamed to `TRACE` (that's an action for you to do on GitHub).
+
+### 2.7 Status
+Plan written; **no code changed yet.** Waiting for your go-ahead to start P0.
+
+---
+
+## Entry 003 — Phase 0 start: clean up, rebrand, restructure
+
+**Date:** 2026-12-19  **Type:** STAGE-START  **Phase:** P0  **Base commit:** `454ee0c`
+
+### 3.1 Goal
+Turn the course-project repo into a clean, TRACE-only codebase with the monorepo
+layout from the plan, **without breaking the working replay product**.
+
+### 3.2 Planned work
+1. Work on a new branch `phase0-cleanup`. Nothing is committed or pushed without your approval.
+2. Untracked academic and scratch files are **moved** (not deleted) to
+   `C:\Projects\TRACE\_archive_phase0\`, outside the repo. Tracked files removed
+   from the repo stay recoverable from git history (`454ee0c`).
+3. Remove academic code and UI: faculty report and metrics, the proof and report
+   scripts, `/api/ml/metrics`, `/api/ml/plots`, and the "Faculty Proof" modal.
+4. Remove dev leftovers: fake server, mock data, ad-hoc check scripts, old GNN
+   stub, hand-drawn wall editor, deploy bundle script.
+5. Restructure:
+   - `backend/` → `packages/tracecore/tracecore/` (an installable library) +
+     `services/api/` (FastAPI app) + `ml/` (training)
+   - `frontend/` → `apps/web/`
+   - Docker, Compose and Caddy → `infra/`
+6. Rebrand every "Esports Tactical OS" or "Tactical OS" string to **TRACE**; rewrite the README.
+7. Fixes:
+   - `/api/demos/process` accepts only demo file names inside the demos folder
+   - upload size limit
+   - explicit CORS origins
+   - Caddy routes the full API (`/api/*`, `/videos/*`)
+   - Docker on Python 3.12
+8. Stop tracking generated data in git (`data/ticks`, `data/features`,
+   `data/labels`). Keep `data/maps` and `data/splits.csv`. Keep the current
+   models as baselines.
+9. Add GitHub Actions CI: Python tests + frontend type-check/build.
+10. `git gc` to reclaim the 4.9 GB of loose objects, after checking what they are.
+
+### 3.3 Decisions taken at start
+- Python package name is `tracecore` (not `trace`, which clashes with the standard library).
+- Data and model locations are resolved from the repo root, with an override env
+  var `TRACE_HOME`, so the library works from any working directory and in Docker.
+- The local folder stays `tactical_os/` for now: renaming it would break the
+  absolute paths inside `.venv`. Renaming the folder and the GitHub repo is left to
+  you, after merge.
+- Known model weaknesses (Entry 001 §1.6, items 2–7) are **not** addressed in
+  P0; they belong to P1, P4, P5 and P6.
+
+### 3.4 Exit criteria
+- No academic, faculty or "Tactical OS" references remain in code or UI.
+- Tests pass.
+- Frontend type-checks and builds.
+- The API serves the replay for Match01 round 7 end to end.
+
+---
+
+## Entry 004 — Phase 0 complete
+
+**Date:** 2026-12-19  **Type:** STAGE-END  **Phase:** P0  **Branch:** `phase0-cleanup` (staged, **not committed yet**)
+
+### 4.1 What was done
+**Removed**
+- Tracked files (still in git history at `454ee0c`):
+  - the faculty evaluation report and metrics JSON
+  - 4 evaluation plots
+  - 13 backend scripts: proof, test-evaluation, fake server, mock data, check and
+    explore tools, stream demo, wall editor, bundle maker, GNN stub (3 files),
+    replay test
+  - the walls preview image
+  - the old dev compose file
+- Endpoints: `/api/ml/metrics` and `/api/ml/plots`.
+- UI: the "Faculty Proof & ML Metrics" button, its modal and its state.
+  `App.tsx` went from 2,286 to 1,828 lines.
+- GNN/T5 code paths in the dataset loader, training script, explainer and server.
+- Untracked files **moved** to `C:\Projects\TRACE\_archive_phase0\`: 4 report
+  scripts, comparison plots and JSON, `scratch/`, `deploy_data/`, `catboost_info/`,
+  the ingest log, and the dangling git blobs (see 4.4).
+
+**Restructured (monorepo)**
+| From | To |
+|---|---|
+| `backend/{config,maps,ingest,features,labels,dataset,explain}.py` | `packages/tracecore/tracecore/` (pip-installable library `tracecore` 0.1.0) |
+| `backend/universal_tick.py`, `cv_radar_engine.py`, `generate_sample_video.py` | `tracecore/schema.py`, `cv_radar.py`, `sample_video.py` |
+| `backend/server.py` | `services/api/main.py` |
+| `backend/train_ambush.py`, `train_win.py`, `check_map.py` | `ml/` |
+| `frontend/` | `apps/web/` |
+| `Dockerfile`, `docker-compose.prod.yml`, `Caddyfile` | `infra/Dockerfile.api`, `infra/docker-compose.yml`, `infra/Caddyfile` (+ new `infra/docker-compose.dev.yml`) |
+| `requirements-prod.txt` | `services/api/requirements.txt` (adds pinned `demoparser2`) |
+
+Other structural changes:
+- All imports are now `tracecore.*`; the `sys.path` hacks in tests are gone.
+- Data and model locations resolve from the repo root, or `TRACE_HOME` if set.
+- Generated data (`data/ticks`, `data/features`, `data/labels`) is no longer
+  tracked; local files are untouched. `.gitattributes` enforces LF line endings.
+
+**Rebranded:** every "Esports Tactical OS", "Tactical OS", "Pathway 1/3" and
+"4 PM match" string is now TRACE wording in the API, web app, HTML title, CV
+module, GSI config (`gamestate_integration_trace.cfg`) and README (rewritten).
+
+**Fixes**
+- `/api/demos/process` accepts only a plain `.dem` file name inside `data/demos/`; paths are rejected.
+- `match_id` is validated on all REST endpoints.
+- The video upload is streamed to disk with a `MAX_UPLOAD_MB` limit (default 2048) and returns 413 when too large.
+- CORS defaults to localhost dev origins instead of `*`; the origin check applies to both WebSockets (`/ws/replay`, `/ws/cv_stream`).
+- `/health` now returns JSON instead of a 100-line HTML page.
+- Caddy routes `/api/*`, `/ws/*`, `/matches*`, `/videos/*` and `/health` to the API.
+- The production web build now calls the API on the same origin. Previously an empty `VITE_API_URL` fell back to `:8000`, which isn't exposed behind Caddy.
+- Docker uses Python 3.12 (matching dev), installs `tracecore` and sets `TRACE_HOME=/app`.
+
+**Added**
+- GitHub Actions CI (`.github/workflows/ci.yml`): Python tests + API import check; web `npm ci && npm run build`.
+- `tests/test_api.py`: 10 tests covering health, removed endpoints, path rejection, unsafe IDs, the foreign-origin WebSocket block, and a replay streaming smoke test.
+
+### 4.2 Verification results
+- `pytest`: **35 passed** (25 original + 10 new API tests).
+- `npm run build` (tsc + vite): passes; bundle 242 KB (was 260 KB).
+- The built app was served by the API at `http://localhost:8000` and checked in a
+  browser: it shows the TRACE header, loads Match01 round 7, and the replay streams
+  (players move, threat and SHAP panels update).
+
+### 4.3 Not verified
+- Docker build and Caddy routing: Docker isn't installed on this machine.
+- CI on GitHub: it runs once the branch is pushed.
+- The sample-video generator needs `opencv-python-headless`, which isn't installed (optional dependency).
+
+### 4.4 Repository size
+The local `.git` held 4.93 GB of loose objects: 32 unreachable blobs.
+- The 17 large ones (200–945 MB) were confirmed byte-identical (`git hash-object`)
+  to demo files still in `data/demos/`.
+- The 15 small ones were saved to `_archive_phase0/git_dangling_blobs/` before pruning.
+
+After `git gc --prune=now`, `.git` is **271 MB**.
+
+### 4.5 Deviations from the plan
+- The local folder is still `tactical_os/` (renaming it would break `.venv`), and the GitHub repo is not renamed yet. Both are your actions.
+- `services/worker` and `services/live` aren't created yet; they arrive with P1 and P5.
+- Known model and data weaknesses (Entry 001 §1.6, items 2–7) are unchanged, as planned.
+
+### 4.6 Next
+1. You review and commit the `phase0-cleanup` branch.
+2. Push and open a PR so CI runs.
+3. Start **P1 — Data foundation** with a STAGE-START entry.

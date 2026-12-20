@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tracecore"
+version = "0.1.0"
+description = "TRACE core library: CS2 demo parsing, spatial features, analytics and model inference"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "pandas",
+    "pyarrow",
+    "scipy",
+    "scikit-learn",
+    "joblib",
+    "catboost",
+    "lightgbm",
+    "shap",
+]
+
+[project.optional-dependencies]
+parse = ["demoparser2"]
+video = ["opencv-python-headless"]
+dev = ["pytest", "httpx2", "duckdb", "matplotlib", "pillow"]
+
+[tool.setuptools.packages.find]
+include = ["tracecore*"]

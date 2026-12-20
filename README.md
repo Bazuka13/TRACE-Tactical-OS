@@ -1,144 +1,95 @@
-# Esports Tactical OS (CS2 Neural Replay Analytics & AI Observation Suite)
+# TRACE
 
-> Real-time CS2 match replay analytics, spatial hazard modeling, multi-target ambush forecasting, and explainable AI telemetry for professional esports analysts and broadcast viewers.
+**TRACE** turns CS2 match data into second-by-second tactical analysis: a 2D replay
+with live predictions, per-player risk and impact, round win probability, and
+plain-language explanations. It is being built into a platform for three kinds of
+users: **teams and organisations** (post-match analysis and scouting),
+**broadcasters and streamers** (live overlays and predictions), and **individual
+players** (personal improvement).
+
+- Platform plan: [docs/TRACE_PLATFORM_PLAN.md](docs/TRACE_PLATFORM_PLAN.md)
+- Project logbook (decisions, stages, results): [docs/LOGBOOK.md](docs/LOGBOOK.md)
+
+> Status: Phase 0 (cleanup and restructure) of the plan. The current product is
+> the demo replay analyser for de_mirage, plus an experimental video/minimap mode.
 
 ---
 
-## ◈ System Architecture
+## Repository layout
 
-```mermaid
-flowchart TD
-    A[CS2 Replay Demos .dem] -->|demoparser2 10Hz| B[Tick Parquet Store]
-    B -->|features.py| C[28 Spatial & Tactical Features]
-    C -->|features include| C1[Line of Sight Raycasts]
-    C -->|features include| C2[Voronoi Territory Grid]
-    C -->|features include| C3[Crossfire Support Graph]
-    C -->|features include| C4[Kinematics & Weapon DPS]
-    
-    C --> D[CatBoost Ambush Detector T4]
-    C --> E[LightGBM Win Probability Model]
-    
-    D -->|Isotonic Calibration| F[Calibrated Hazard Score]
-    E -->|Isotonic Calibration| G[Calibrated Win Odds]
-    
-    D -->|TreeSHAP| H[Paced Coach Diagnostic XAI]
-    E -->|TreeSHAP| I[Round Momentum Drivers]
-    
-    F & G & H & I --> J[FastAPI Real-Time WebSocket Server]
-    J -->|Bi-Directional 10Hz Stream| K[React Canvas Pro Radar Suite]
+```
+packages/tracecore/   Python library: demo parsing, spatial features, labels, model loading + explanations
+services/api/         FastAPI server: REST + WebSocket replay, demo processing, video/CV, GSI
+ml/                   Training scripts for the current baseline models
+apps/web/             React + Vite web app
+infra/                Dockerfile, docker-compose (prod + dev), Caddy reverse proxy
+tests/                pytest suite
+data/                 maps + splits are tracked; demos, ticks, features, labels, videos are local only
+models/               current baseline models (CatBoost threat, LightGBM win probability)
+docs/                 plan and logbook
 ```
 
----
+## How it works
 
-## ⚡ Core Capabilities
+```
+.dem demo ─► tracecore.ingest ─► ticks (10.67 Hz, 10 players) + smokes / damage / rounds
+                │
+                ▼
+         tracecore.features ─► 28 per-player features (line of sight, territory,
+                │              support/crossfire graph, kinematics, economy)
+                │              + per-frame team features
+                ▼
+   models: CatBoost threat (+ isotonic calibration), LightGBM win probability (+ calibration)
+                │
+                ▼
+   services/api ─► WebSocket replay: positions, threat, win %, SHAP reasons,
+                   danger + territory grids, smokes, kills ─► apps/web radar dashboard
+```
 
-- **10-Player Telemetry Matrix**: Live health, armor, movement speed ($u/s$), crossfire coordination, and proximity distance to the nearest enemy ($u$ & meters).
-- **Pro Radar Engine**: 60 FPS HTML5 Canvas renderer with building geometry boundaries, laser sightline rays (green = teammate, red = enemy), FOV vision cones, and smooth radial ambush danger heatmaps.
-- **Volumetric Utility Simulation**: Billowing circular smoke grenade clouds with dynamic dissipation countdown rings.
-- **Elimination Effects & Killfeed**: Animated shockwave ripples upon death, persistent floor engagement markers ($\times$), and animated esports killfeed banners (`P2 ⚡ P8`).
-- **Human-Paced Explainable AI (SHAP)**: Latched diagnostic sentences and horizontal impact bars (+% Red danger drivers vs -% Green mitigators) preventing rapid text jitter.
-- **Deep Match Predictions**:
-  - Attack vs Defense Win Probability Duel Meter
-  - Bomb Site Target Classifier (`SITE A` vs `SITE B` with confidence %)
-  - Retake / Plant Conversion Odds
-  - 1vX Clutch Odds Calculator
-  - Economy Buy Tier Classifier (`FULL BUY`, `FORCE BUY`, `ECO`)
-- **Interactive Scrubber & Speed Controls**: Instant seeking to any frame index and speed multipliers (`0.5x Slow-Mo`, `1x Normal`, `2x Fast`, `4x Rapid`).
+## Quick start (local development)
 
----
+Prerequisites: Python 3.11+, Node.js 20+.
 
-## 📊 Model Architecture & Ablation Study
-
-Trained on 15 real professional CS2 Mirage matches with non-leaking tournament/match splits (`data/splits.csv`):
-
-| Model Tier | Features Included | Validation PR-AUC | Key Insight |
-| :--- | :--- | :---: | :--- |
-| **T1: Raw Spatial** | Coordinates, Yaw, Health, Armor | 0.284 | Baseline spatial proximity |
-| **T2: Kinematics** | Velocities, Speeds, 1s/3s Accelerations | 0.362 | Captures sudden movement & rushing |
-| **T3: Line-of-Sight** | Raycast Occlusion, Visible Targets | 0.449 | Largest jump: geometric vision blocking |
-| **T4: Full Model** | Support Graph, Crossfire, Voronoi Territory, Economy | **0.518** | Complete tactical coordination |
-
-*Calibrated with isotonic regression (`ambush_cal.joblib`, `win_cal.joblib`) to guarantee honest, well-calibrated threat and win probabilities.*
-
----
-
-## 🚀 Quick Start Guide
-
-### 1. Prerequisites
-- **Python**: 3.11+
-- **Node.js**: 20 LTS+
-- **Git**
-
-### 2. Environment Setup
 ```bash
-# Clone the repository
-git clone <repo_url> tactical_os
-cd tactical_os
-
-# Create and activate virtual environment
 python -m venv .venv
-source .venv/bin/activate  # On Windows: .\.venv\Scripts\Activate.ps1
-
-# Install dependencies
-pip install -r requirements.txt
+# Windows: .\.venv\Scripts\Activate.ps1   macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt          # installs tracecore in editable mode + API deps
 ```
 
-### 3. Pipeline Run Order
+Put `.dem` files in `data/demos/`, then build the data and models:
+
 ```bash
-# Phase 0: Data Ingestion & Map Verification
-python backend/ingest.py
-python backend/check_map.py Match01_morningstar-vs-fengda-m1-mirage
-
-# Phase 1: Feature Extraction & Line-of-Sight Geometry
-python backend/features.py
-
-# Phase 2: Ambush Labeling & Model Training
-python backend/labels.py
-python backend/train_ambush.py final T4
-python backend/train_win.py
-
-# Run Full Test Suite
+python -m tracecore.ingest               # demos -> data/ticks
+python -m tracecore.features             # ticks -> data/features
+python -m tracecore.labels               # features -> data/labels (ambush labels)
+python ml/train_ambush.py final T4       # threat model -> models/
+python ml/train_win.py                   # win-probability model -> models/
 pytest -q
-
-# Phase 3: Verify SHAP Interpretability
-python backend/explain.py
-
-# Phase 4: Launch Real-Time Services
-# Terminal 1 (API Server):
-uvicorn server:app --app-dir backend --port 8000
-
-# Terminal 2 (React UI Suite):
-cd frontend && npm install && npm run dev
 ```
 
-Visit `http://localhost:5173/` to view the live dashboard.
+Run the API and the web app:
 
----
-
-## 🐳 Production Deployment (Phase 5)
-
-### 1. Generate Deploy Bundle
 ```bash
-python backend/make_bundle.py Match01_morningstar-vs-fengda-m1-mirage Match02_legacy-vs-parivision-m1-mirage
+uvicorn main:app --app-dir services/api --port 8000
+cd apps/web && npm install && npm run dev  # http://localhost:5173
 ```
 
-### 2. Build Frontend
+### Configuration (environment variables)
+| Variable | Default | Meaning |
+|---|---|---|
+| `TRACE_HOME` | repo root | Folder containing `data/` and `models/` |
+| `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000` | Browser origins allowed by CORS and WebSockets |
+| `MAX_CLIENTS` | `5` | Concurrent replay WebSocket streams |
+| `MAX_UPLOAD_MB` | `2048` | Maximum video upload size |
+
+## Deployment (single server)
+
 ```bash
-cd frontend
-npm run build
-cd ..
+cd apps/web && npm ci && npm run build && cd ../..
+docker compose -f infra/docker-compose.yml up -d --build
 ```
+Caddy serves the web app on port 80 and proxies `/api`, `/ws`, `/matches`, `/videos`
+and `/health` to the API. `data/` and `models/` are mounted from the host.
 
-### 3. Start Production Stack (Caddy + FastAPI)
-```bash
-docker compose -f docker-compose.prod.yml up -d --build
-```
-
-- **Health check**: `http://localhost/health`
-- **Application**: `http://localhost/`
-- Includes automatic gzip compression, WebSocket multiplexing, origin security validation, and client concurrency protection.
-
----
-
-## 🛡️ License
-MIT License. Built according to the Esports Tactical OS Architecture Specification.
+## License
+MIT

@@ -1,0 +1,17 @@
+# TRACE reverse proxy + static web app
+:80 {
+    encode gzip
+
+    # API, WebSockets, media and health -> FastAPI
+    @api path /api/* /ws/* /matches /matches/* /videos/* /health
+    handle @api {
+        reverse_proxy api:8000
+    }
+
+    # Web app with SPA fallback
+    handle {
+        root * /srv/web
+        try_files {path} /index.html
+        file_server
+    }
+}
