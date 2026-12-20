@@ -28,6 +28,8 @@ It lets us compare what we first thought against where we are now.
 | 005 | 2026-12-20 | P0 | ISSUE | Pushed Phase 0 (PR #1); GitHub CI blocked by account billing lock; paused |
 | 006 | 2026-12-20 | P1 | STAGE-START | Phase 1: data foundation (sub-stages P1a–P1d) |
 | 007 | 2026-12-20 | P1a | STAGE-END | Parser v2 + match store + validation + legacy adapter done |
+| 008 | 2026-12-20 | P1b | STAGE-START | 3D visibility, all maps, callouts; LOS checked against game spotting |
+| 009 | 2026-12-20 | P1b | STAGE-END | 3D visibility (F1 0.535 vs 0.010 old), 18 maps, learned callouts 92.7% |
 
 ---
 
@@ -539,3 +541,128 @@ up or restore them right after.
 - **P1c:** DB schema + storage abstraction + background jobs. Docker/Postgres/Redis
   aren't installed locally, so dev fallbacks (SQLite, local disk, in-process jobs) are needed.
 - **P1d:** corpus growth. A demo source needs your decision.
+
+---
+
+## Entry 008 — P1b start: 3D visibility, all maps, callouts
+
+**Date:** 2026-12-20  **Type:** STAGE-START  **Phase:** P1b  **Branch:** `phase1-data-foundation`
+
+### 8.1 Decisions recorded before starting
+- **Phase-by-phase pace (your instruction):** P1b is done fully before P1c. P1c
+  (database/storage/jobs) waits for Docker Desktop, which you're installing; your PC
+  is AMD64. P1d (more matches) will use **Kaggle** notebooks: download → parse →
+  keep only the ~4.5 MB store → delete the demo.
+- **Geometry source: awpy 3.7.0** (MIT licence; deps `polars`, `typer`). It includes:
+  - a compiled, multi-threaded line-of-sight checker (`VisibilityChecker.is_visible_many`) over each map's real collision mesh
+  - versioned map assets from the `awpy-data` releases: collision meshes, nav meshes,
+    radar images, radar coordinate tables, callout volumes
+  
+  Assets are cached under `data/awpy/` (gitignored) via `AWPY_DATA_DIR`.
+
+### 8.2 Planned work
+1. **Map registry** (`tracecore.geometry.maps`): one place for every supported map's
+   radar transform (pos_x, pos_y, scale, lower-level split for 2-level maps), radar
+   image, and available assets. It replaces the hard-coded 7-map table, which is
+   kept as a fallback. The current Mirage values are checked against awpy's.
+2. **3D visibility engine** (`tracecore.geometry.visibility`): eye positions
+   (standing/crouching eye height), batch LOS between all player pairs per frame
+   against the collision mesh, plus smoke occlusion (3D spheres from the store's real
+   smoke durations) and an optional field-of-view test.
+3. **Measure against ground truth:** compare the new 3D LOS and the old 2D-walls LOS
+   with the game's own spotting signal (`spotted_by` in the store). Report
+   precision/recall, and pick the FOV/smoke settings that agree best.
+4. **Derived store table** `visibility.parquet` per match: for every player-frame, bitmasks of
+   - who they have a clear line to (3D + smokes)
+   - who is also inside their view cone
+   - who the game says spots them
+5. **Callouts:** map any position (grenade landing, kill spot) to a callout name;
+   check against the game's own `place` field.
+6. Tests, logbook results, commit and push.
+
+### 8.3 Exit criteria
+- Visibility computed for all 18 stored matches.
+- 3D LOS agrees with game spotting clearly better than 2D LOS (numbers reported here).
+- Every map awpy supports is registered.
+- Tests pass.
+
+---
+
+## Entry 009 — P1b complete: 3D visibility, all maps, callouts
+
+**Date:** 2026-12-20  **Type:** STAGE-END  **Phase:** P1b  **Branch:** `phase1-data-foundation`
+
+### 9.1 What was built
+New subpackage `tracecore.geometry`:
+- **`assets.py`:** pinned map asset release `2000955` (CS2 patch 1.42.0.2, Dec 16 2026),
+  cached in `data/awpy/` (132 MB: collision meshes, radar images, nav meshes, callout
+  volumes; the 157 MB movement pack is skipped). Includes a resumable, retrying
+  downloader (`prefetch`) that uses the OS certificate store (`truststore`).
+- **`maps.py`:** registry of **18 maps**:
+  - 11 de_ maps: ancient, ancient_night, anubis, cache, cbble, dust2, inferno, mirage, nuke, overpass, train, vertigo
+  - plus cs_office, cs_italy and arms-race maps
+
+  Each entry has its radar transform and lower-level split (Nuke below z = −495,
+  Vertigo below z = 11700). Mirage matches the old hard-coded values exactly.
+- **`visibility.py`:** directed 3D line of sight per frame, from each observer's eye
+  (64 u standing / 46 u crouching) to each target's head or chest, against the
+  collision mesh. Also smoke occlusion (an ellipsoid using the real smoke times from
+  the store), a view cone, and flash blindness.
+- **`evaluate.py`:** scores every method against the game's spotting signal.
+- **`callouts.py`:** place name for any position, by **learned** nearest-neighbour vote over
+  where players stood in parsed demos (index `data/maps/de_mirage_places.parquet`,
+  1.5 MB, tracked in git), with the asset place volumes as fallback.
+- **CLI:** `python -m tracecore.geometry fetch | visibility | places | evaluate`.
+- **New store file** `data/matches/<id>/visibility.parquet` per player-frame: `los_mask`,
+  `sees_mask`, `spotted_by` bitmasks. Written for all 18 matches.
+- **Tests:** ellipsoid/segment hits, view cone, bitmask round trip, Mirage transform,
+  the mesh blocking a line, and the learned callouts. Full suite: **66 passed**.
+
+### 9.2 Results
+**Line of sight vs the game's own spotting** (18 matches; living enemy pairs; truth = "observer spots target"):
+
+| Method | Precision | Recall | F1 |
+|---|---|---|---|
+| Old 2D hand-drawn walls + smoke (features.py) | 0.005 | 0.709 | **0.010** |
+| 3D collision mesh | 0.188 | 0.794 | 0.303 |
+| 3D + smoke | 0.326 | 0.768 | 0.458 |
+| 3D + smoke + 45° half-angle view cone | 0.373 | 0.753 | 0.499 |
+| **3D + smoke + 45° cone + not flash-blinded (default `sees_mask`)** | **0.416** | **0.749** | **0.535** |
+
+- The old 2D model claimed sight about 200× more often than the game.
+- Speed: 3D visibility for a full match (about 3.6M sight lines) takes **1–4 s** with the compiled, multi-threaded checker.
+
+**Tuning experiments** (4 matches):
+- Larger smoke ellipsoids (180–200 u radius) didn't help, so 144 u is kept.
+- A 0.5 s smoke bloom delay made no difference.
+- Excluding flash-blinded observers gave F1 +0.04, so it was adopted.
+- A 45° half-angle cone is best, which matches CS2's 90° horizontal FOV.
+
+**Ceiling of the ground truth:** the game's spotting signal lags and is "approximate".
+Allowing ±3 frames of timing raises precision from 0.31 to 0.50. Part of the remaining
+disagreement is noise in the signal itself, not error in our model.
+
+**Callouts:**
+
+| Method | Agreement with the game's recorded place (held-out Match01) |
+|---|---|
+| Asset place volumes | 79.4% (12.5% of positions fall between volumes) |
+| **Learned kNN (k = 15, height weighted ×2, 16 u voxels)** | **92.7%** |
+
+The remaining disagreement is mostly at area borders, because the game's `place` is "last known place".
+
+### 9.3 Known limits and notes
+- The assets are from a **newer game patch** (Dec 2026) than some demos (e.g. Match01:
+  patch 14129). Map changes between patches can cause LOS errors near altered geometry.
+  We'll check per-patch effects once the corpus grows (P1d).
+- Doors and other moving objects, glass, and bullet-penetrable walls aren't modelled (static mesh only).
+- The duplicate demo (Match16 = kappa-bar) is counted twice in the totals; the effect is negligible.
+- **The baseline models still use the old 2D line of sight**, because they were trained on it.
+  Switching features to `visibility.parquet` belongs to P4 (models v2), where models get retrained.
+- Learned callouts exist only for Mirage (the only map with parsed matches). Other maps
+  fall back to the asset volumes until P1d adds matches.
+- The network on this machine intermittently can't reach GitHub's asset host
+  (`release-assets.githubusercontent.com`); the retrying downloader handled it.
+
+### 9.4 Next
+P1c (database, storage, jobs) once Docker Desktop is installed, then P1d (Kaggle corpus).

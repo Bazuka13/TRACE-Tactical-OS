@@ -44,6 +44,24 @@ docs/                 plan and logbook
 | `grenades`, `throws`, `utility`, `flashes` | grenade detonations, smoke/molotov areas with real durations, blinds |
 | `bomb`, `purchases` | plant/defuse/explode/pickup/drop; every purchase with cost |
 
+## Map geometry
+
+```bash
+python -m tracecore.geometry fetch        # map assets (collision meshes, radars, navs, callouts) -> data/awpy/
+python -m tracecore.geometry visibility   # data/matches/<id>/visibility.parquet
+python -m tracecore.geometry places       # learned callout index -> data/maps/<map>_places.parquet
+python -m tracecore.geometry evaluate     # line of sight vs the game's own spotting -> data/reports/
+```
+
+- **Maps:** 18 maps with radar transforms (incl. lower levels on Nuke/Vertigo), from a pinned
+  asset release (`tracecore.geometry.assets.ASSET_VERSION`).
+- **Visibility:** 3D line of sight from each player's eye to every other player's head/chest
+  against the map's collision mesh, with smokes, a 45° view cone and flash blindness.
+  It agrees with the game's own spotting at F1 0.535 vs 0.010 for the old 2D wall model.
+  `visibility.parquet` holds per player-frame bitmasks: `los_mask`, `sees_mask`, `spotted_by`.
+- **Callouts:** `tracecore.geometry.callouts.places(map, xs, ys, zs)` names any position
+  (92.7% agreement with the game on held-out matches).
+
 ## How it works
 
 ```

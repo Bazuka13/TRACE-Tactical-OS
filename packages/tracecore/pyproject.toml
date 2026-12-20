@@ -21,6 +21,7 @@ dependencies = [
 
 [project.optional-dependencies]
 parse = ["demoparser2"]
+geometry = ["awpy==3.7.0", "truststore"]
 video = ["opencv-python-headless"]
 dev = ["pytest", "httpx2", "duckdb", "matplotlib", "pillow"]
 
