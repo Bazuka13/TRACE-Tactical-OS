@@ -19,10 +19,12 @@ players** (personal improvement).
 
 ```
 packages/tracecore/   Python library: demo parsing, spatial features, labels, model loading + explanations
-services/api/         FastAPI server: REST + WebSocket replay, demo processing, video/CV, GSI
+services/api/         FastAPI server: REST + WebSocket replay, platform API v1, video/CV, GSI
+services/worker/      background worker (arq on Redis): demo ingest jobs
+packages/traceplatform/ config, database models + migrations, object storage, job queue
 ml/                   Training scripts for the current baseline models
 apps/web/             React + Vite web app
-infra/                Dockerfile, docker-compose (prod + dev), Caddy reverse proxy
+infra/                Dockerfile, docker-compose (full stack + backing services), Caddy reverse proxy
 tests/                pytest suite
 data/                 maps + splits are tracked; demos, ticks, features, labels, videos are local only
 models/               current baseline models (CatBoost threat, LightGBM win probability)
@@ -116,14 +118,44 @@ cd apps/web && npm install && npm run dev  # http://localhost:5173
 | `MAX_CLIENTS` | `5` | Concurrent replay WebSocket streams |
 | `MAX_UPLOAD_MB` | `2048` | Maximum video upload size |
 
+## Platform services (database, storage, jobs)
+
+Uploading a demo stores it (deduplicated by SHA-256), queues a background job, and the worker
+parses it, validates it, computes 3D visibility, uploads the match store to object storage and
+writes the match, players and round summaries to the database.
+
+| Piece | Development (Docker) | Without Docker (fallback) |
+|---|---|---|
+| Database | Postgres 17 on `127.0.0.1:55432` | SQLite `data/trace.db` |
+| Job queue | Redis 7 on `127.0.0.1:6379` + `services/worker` | jobs run inline |
+| Object storage | SeaweedFS (S3 API) on `127.0.0.1:8333` | `data/storage/` |
+
+```bash
+cp .env.example .env                       # then set real passwords
+docker compose -f infra/docker-compose.services.yml --env-file .env up -d
+python -m traceplatform migrate            # create/upgrade the schema
+python services/worker/main.py             # background worker (separate terminal)
+python -m traceplatform ingest data/demos/some_match.dem
+python -m traceplatform matches            # list matches and status
+```
+
+API (no accounts yet; everything belongs to a default dev organisation):
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/v1/demos` | upload a `.dem` as the raw body (`X-Filename` header) -> `match_id`, `job_id` |
+| `GET` | `/api/v1/jobs/{id}` | job status, result, error |
+| `GET` | `/api/v1/matches` | list matches |
+| `GET` | `/api/v1/matches/{id}` | match detail: teams, score, players, round results, validation |
+
 ## Deployment (single server)
 
 ```bash
 cd apps/web && npm ci && npm run build && cd ../..
-docker compose -f infra/docker-compose.yml up -d --build
+docker compose -f infra/docker-compose.yml --env-file .env up -d --build
 ```
-Caddy serves the web app on port 80 and proxies `/api`, `/ws`, `/matches`, `/videos`
-and `/health` to the API. `data/` and `models/` are mounted from the host.
+Runs Caddy (web app + reverse proxy on port 80, or `HTTP_PORT`), the API, the worker, Postgres,
+Redis and S3 storage. `data/` and `models/` are mounted from the host.
 
 ## License
 MIT

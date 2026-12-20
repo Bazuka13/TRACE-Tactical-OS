@@ -31,6 +31,8 @@ It lets us compare what we first thought against where we are now.
 | 008 | 2026-12-20 | P1b | STAGE-START | 3D visibility, all maps, callouts; LOS checked against game spotting |
 | 009 | 2026-12-20 | P1b | STAGE-END | 3D visibility (F1 0.535 vs 0.010 old), 18 maps, learned callouts 92.7% |
 | 010 | 2026-12-20 | — | CHANGE | Commit history rewritten: single author identity, co-author trailers removed |
+| 011 | 2026-12-20 | P1c | STAGE-START | Database, object storage and background jobs |
+| 012 | 2026-12-20 | P1c | STAGE-END | Postgres + S3 + Redis jobs; upload -> worker -> ready, verified in containers |
 
 ---
 
@@ -691,3 +693,106 @@ P1c (database, storage, jobs) once Docker Desktop is installed, then P1d (Kaggle
   ref; only GitHub Support can purge those. The branches, `master` and the contributor
   list no longer show them (verified via the GitHub API: 17/17 commits on `master` are
   clean; contributors: Bazuka13 only).
+
+---
+
+## Entry 011 — P1c start: database, object storage, background jobs
+
+**Date:** 2026-12-20  **Type:** STAGE-START  **Phase:** P1c  **Branch:** `phase1-data-foundation`
+
+### 11.1 Environment
+Docker Desktop is installed: engine 29.10.2, Compose v5.8.1, Linux/amd64 containers,
+18 CPUs and 8 GB RAM available to containers.
+
+### 11.2 Design
+- **New package `packages/traceplatform`** (shared by the API and the worker; `tracecore` stays free of web/DB code):
+  - `config.py`: settings from environment variables (`DATABASE_URL`, `REDIS_URL`, `STORAGE_*`).
+  - `db.py` + `models.py`: SQLAlchemy 2.0. Tables:
+    - organizations, users, memberships (roles: owner/analyst/player/broadcaster)
+    - demo_files (deduplicated by SHA-256 per organization)
+    - matches (status pending → processing → ready/failed, teams, score, map, parser version, validation)
+    - players, match_players, match_rounds (summaries for cross-match scouting queries)
+    - jobs (queued/running/succeeded/failed, attempts, error, timings)
+  - `migrations/`: Alembic.
+  - `storage.py`: one interface, two backends: local disk (dev/tests) and
+    S3-compatible (MinIO locally, any S3/R2 in production). Keys:
+    `demos/<org>/<sha256>.dem`, `matches/<match_id>/<table>.parquet`.
+  - `jobs.py`: background job queue on Redis using **arq** (asyncio; works on Windows
+    and Linux). When no Redis is configured it runs jobs **inline**, so tests and CI need no services.
+- **New `services/worker`:** the `ingest_demo` job does: fetch demo from storage → parse (parser v2) →
+  validate → 3D visibility → upload the store files → write match, players and rounds to the DB → mark ready/failed.
+- **API:** minimal v1 endpoints for the upload flow: create upload, upload the demo,
+  start processing, job status, list matches. **No login yet:** auth and organisation
+  access control come in P3, and until then everything belongs to a default dev organisation.
+- **Dev stack** (`infra/docker-compose.services.yml`): Postgres 17, Redis 7, MinIO,
+  with health checks and named volumes. Credentials go in a local `.env` (never committed); `.env.example` documents them.
+- **Fallbacks** keep everything runnable without Docker: SQLite at `data/trace.db`,
+  local storage at `data/storage/`, inline jobs.
+
+### 11.3 Exit criteria
+- Migrations create the schema on both Postgres and SQLite.
+- One demo goes through upload → queued job → worker → match `ready`, with the
+  store in MinIO and summaries in Postgres, all on the Docker services.
+- Re-uploading the same file is deduplicated.
+- Tests pass without Docker (SQLite + local storage + inline jobs).
+
+---
+
+## Entry 012 — P1c complete: database, object storage, background jobs
+
+**Date:** 2026-12-20  **Type:** STAGE-END  **Phase:** P1c  **Branch:** `phase1-data-foundation`
+
+### 12.1 What was built
+- **`packages/traceplatform`** (new installable package):
+  - `config.py`: environment settings + repo-root `.env`, with fallbacks (SQLite / local disk / inline jobs).
+  - `db.py`, `models.py`: SQLAlchemy 2.1, **9 tables**: organizations, users, memberships,
+    demo_files (unique per org + SHA-256), matches, players (global, by Steam ID), match_players,
+    match_rounds, jobs.
+  - `migrate.py` + `migrations/`: Alembic; initial revision `0001_initial_schema`. Batch mode, so SQLite works too.
+  - `storage.py`: `LocalStorage` (path-escape protected) and `S3Storage` (boto3, path-style, auto-creates the bucket).
+  - `jobs.py`: job rows + arq queue; inline mode without Redis; failures are recorded on the job and its match.
+  - `ingest.py`: `register_demo` (stores the file, dedupes, re-queues failed matches) and
+    the `ingest_demo` job (parse → validate → 3D visibility → upload store → DB rows → `ready`).
+  - CLI: `python -m traceplatform migrate | ingest FILES | matches | jobs`.
+- **`services/worker/main.py`:** arq worker. CPU work runs in a thread, at most 2 jobs at a time, 30 min timeout; it migrates on start.
+- **API v1** (`services/api/v1.py`):
+  - `POST /api/v1/demos`: streamed upload with size limit and CS2 demo magic-byte check
+  - `GET /api/v1/jobs/{id}`, `GET /api/v1/matches`, `GET /api/v1/matches/{id}`
+- **Infra:**
+  - `infra/docker-compose.services.yml`: Postgres 17, Redis 7, SeaweedFS (S3), with health checks and volumes.
+  - `infra/docker-compose.yml` now runs the **full stack** (includes the services, plus API, worker and Caddy) under project name `trace`.
+  - `infra/docker-compose.dev.yml` was removed, replaced by services compose + local API/worker.
+  - Docker image `trace-app` (2.0 GB) is shared by the API and the worker.
+  - `.env.example` documents all settings; the real `.env` has generated passwords and is gitignored.
+- **Tests:** `tests/conftest.py` isolates every test run (temp SQLite, temp local storage,
+  inline jobs; the developer `.env` is never read). New `tests/test_platform.py` covers
+  settings isolation, storage, a broken demo failing cleanly and being retried, API
+  upload validation, and a real demo end to end. **73 passed.**
+
+### 12.2 Verification
+1. **Host processes + Docker services:** CLI ingest of Match14 → Redis → worker → `ready`
+   in 39 s. Postgres had 10 players and 17 rounds; S3 had 15 store files + the demo.
+   Re-ingest was deduplicated.
+2. **HTTP upload** via `POST /api/v1/demos`: Match03 → `ready` in 29 s. Non-demo files were rejected with 415.
+3. **Fully containerised** (Caddy :8080 → API → Redis → container worker → Postgres/S3):
+   - `/health` returns 200 and the web app 200
+   - Match04 uploaded through Caddy was processed by the container worker in **22 s**
+   - Memory: API 284 MB, worker 484 MB, Postgres 48 MB, Redis 14 MB, Caddy 14 MB, **SeaweedFS 1.5 GB**
+
+**This is the first time the Docker/Caddy deployment has been verified;** Entry 004 had left it untested.
+
+### 12.3 Deviations and issues
+- **MinIO → SeaweedFS:** the `minio/minio` image is no longer published (Docker Hub
+  and quay.io), so SeaweedFS (Apache-2.0) provides the S3 API. TRACE code is plain S3, so
+  AWS S3 or Cloudflare R2 work unchanged in production.
+- **Postgres port 55432:** this PC already runs a local PostgreSQL on 5432, which was left untouched.
+- **Compose project name:** an included file loses its own `name:`; fixed by naming the full-stack project `trace`.
+- **SeaweedFS memory (1.5 GB):** to tune later (volume preallocation / `-volume.max`)
+  or replace with managed S3 in production.
+- **No accounts yet:** everything belongs to the default `dev` organisation; auth arrives in P3.
+- Platform-ingested matches use their database UUID as the store id; the store is cached
+  locally in `data/matches/<uuid>/` (`KEEP_LOCAL_STORE`). The 3 test uploads (Match14, Match03,
+  Match04) therefore exist twice locally: by file name from P1a and by UUID.
+
+### 12.4 Next
+**P1d:** grow the corpus with Kaggle notebooks (download → parse → keep the store → delete the demo).

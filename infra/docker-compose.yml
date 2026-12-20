@@ -1,17 +1,57 @@
-# TRACE production-style stack: Caddy (web + reverse proxy) + API.
-# Run from the repo root:
+# TRACE single-server stack: Caddy (web + proxy), API, worker, Postgres, Redis, S3 storage.
+# Run from the repo root (needs .env, see .env.example):
 #   (cd apps/web && npm ci && npm run build)
-#   docker compose -f infra/docker-compose.yml up -d --build
+#   docker compose -f infra/docker-compose.yml --env-file .env up -d --build
+name: trace
+
+include:
+  - docker-compose.services.yml
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-trace}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-trace}
+  REDIS_URL: redis://redis:6379/0
+  STORAGE_BACKEND: s3
+  S3_ENDPOINT_URL: http://s3:8333
+  S3_BUCKET: ${S3_BUCKET:-trace}
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-trace}
+  S3_SECRET_KEY: ${S3_SECRET_KEY}
+  S3_REGION: ${S3_REGION:-us-east-1}
+  TRACE_SKIP_DOTENV: "1"
+  ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost}
+  MAX_CLIENTS: ${MAX_CLIENTS:-5}
+  MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-2048}
+
+x-app-depends: &app-depends
+  postgres: {condition: service_healthy}
+  redis: {condition: service_healthy}
+  s3: {condition: service_healthy}
+
 services:
   api:
     build:
       context: ..
       dockerfile: infra/Dockerfile.api
+    image: trace-app:latest
     restart: unless-stopped
-    environment:
-      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-http://localhost}
-      - MAX_CLIENTS=${MAX_CLIENTS:-5}
-      - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-2048}
+    environment: *app-env
+    depends_on: *app-depends
+    volumes:
+      - ../data:/app/data
+      - ../models:/app/models
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  worker:
+    image: trace-app:latest
+    restart: unless-stopped
+    command: ["python", "services/worker/main.py"]
+    environment: *app-env
+    depends_on:
+      <<: *app-depends
+      api: {condition: service_started}
     volumes:
       - ../data:/app/data
       - ../models:/app/models
@@ -20,8 +60,7 @@ services:
     image: caddy:2
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
+      - "${HTTP_PORT:-80}:80"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ../apps/web/dist:/srv/web:ro
