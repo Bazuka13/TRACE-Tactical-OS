@@ -25,6 +25,7 @@ It lets us compare what we first thought against where we are now.
 | 002 | 2026-12-19 | — | PLAN | Initial plan of execution for the TRACE platform |
 | 003 | 2026-12-19 | P0 | STAGE-START | Phase 0: clean up, rebrand, restructure |
 | 004 | 2026-12-19 | P0 | STAGE-END | Phase 0 done: TRACE-only monorepo, fixes, CI |
+| 005 | 2026-12-20 | P0 | ISSUE | Pushed Phase 0 (PR #1); GitHub CI blocked by account billing lock; paused |
 
 ---
 
@@ -359,3 +360,37 @@ After `git gc --prune=now`, `.git` is **271 MB**.
 1. You review and commit the `phase0-cleanup` branch.
 2. Push and open a PR so CI runs.
 3. Start **P1 — Data foundation** with a STAGE-START entry.
+
+---
+
+## Entry 005 — Phase 0 pushed; CI blocked; work paused
+
+**Date:** 2026-12-20  **Type:** ISSUE  **Phase:** P0 → P1
+
+### 5.1 Status
+- Phase 0 is committed as `1517392` on branch `phase0-cleanup` and pushed.
+- Pull request: https://github.com/Bazuka13/TRACE-Tactical-OS/pull/1 (not merged).
+- **GitHub Actions did not run.** Both jobs were refused with *"The job was not
+  started because your account is locked due to a billing issue."* This is a
+  GitHub account setting; you need to resolve it under GitHub → Settings →
+  Billing. It isn't a code failure.
+- As a substitute, the CI steps were started locally in a clean clone with a fresh
+  virtual environment (`pip install -r requirements.txt`, `pytest`, API import);
+  the result will be recorded when we resume.
+- You asked to pause here.
+
+### 5.2 Next when resumed
+1. Record the result of the local clean-clone CI check.
+2. Decide whether to merge PR #1.
+3. Start P1 (Data foundation) with a STAGE-START entry.
+
+### 5.3 Update — local clean-clone CI result
+The CI Python job passed in a fresh clone of `phase0-cleanup` with a new Python
+3.12.7 virtual environment:
+- `pip install -r requirements.txt`, which builds `tracecore` from `pyproject.toml`
+- `pytest`: **17 passed, 1 skipped**. The clone has no match data, so the
+  data-dependent tests use their placeholders and the replay test is skipped.
+- API import: `TRACE API`
+
+The web job (`npm run build`) was already verified locally in Entry 004. Phase 0
+is verified; only GitHub's own CI run is still pending on the billing lock.
