@@ -1,14 +1,10 @@
 import sys
 from pathlib import Path
 
-backend_dir = str(Path(__file__).resolve().parents[1] / 'backend')
-if backend_dir not in sys.path:
-    sys.path.insert(0, backend_dir)
-
 import numpy as np
 import pandas as pd
-from config import LABELS
-from labels import find_positives
+from tracecore.config import LABELS
+from tracecore.labels import find_positives
 
 
 def fake_round():

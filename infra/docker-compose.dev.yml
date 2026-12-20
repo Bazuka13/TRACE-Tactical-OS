@@ -1,0 +1,25 @@
+# TRACE local development: API with live data/models + Vite dev server.
+#   docker compose -f infra/docker-compose.dev.yml up --build
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.api
+    environment:
+      - ALLOWED_ORIGINS=http://localhost:5173
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../data:/app/data
+      - ../models:/app/models
+      - ../services/api:/app/services/api
+    command: ["uvicorn", "main:app", "--app-dir", "services/api", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+
+  web:
+    image: node:22
+    working_dir: /app
+    volumes:
+      - ../apps/web:/app
+    command: sh -c "npm install && npm run dev -- --host"
+    ports:
+      - "5173:5173"
