@@ -1,0 +1,33 @@
+# TRACE production-style stack: Caddy (web + reverse proxy) + API.
+# Run from the repo root:
+#   (cd apps/web && npm ci && npm run build)
+#   docker compose -f infra/docker-compose.yml up -d --build
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.api
+    restart: unless-stopped
+    environment:
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-http://localhost}
+      - MAX_CLIENTS=${MAX_CLIENTS:-5}
+      - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-2048}
+    volumes:
+      - ../data:/app/data
+      - ../models:/app/models
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../apps/web/dist:/srv/web:ro
+      - caddy_data:/data
+    depends_on:
+      - api
+
+volumes:
+  caddy_data:

@@ -1,36 +1,35 @@
-# Virtual Environment
+# Python
 .venv/
-env/
 venv/
-
-# Dependencies & Build Artefacts
-node_modules/
-dist/
-frontend/dist/
-
-# Python Cache & Training Logs
+env/
 __pycache__/
 *.py[cod]
-*.log
-ingest_errors.log
+*.egg-info/
+.pytest_cache/
 catboost_info/
+*.log
 
-# Scratch & Dev Utilities
-scratch/
-deploy_data/
+# Node / web build
+node_modules/
+apps/web/dist/
 
-# Demos & Video Files (Excluded per user request)
-data/demos/
+# Data: generated or large files stay out of git (see docs/TRACE_PLATFORM_PLAN.md §4)
+data/*
+!data/maps/
+!data/splits.csv
 *.dem
-data/videos/
 *.mp4
 *.webm
 *.mov
 *.avi
 *.mkv
+*.part
 
-# Explicitly ensure models, maps, features and data splits are tracked
-!models/
-!models/**
-!data/maps/
-!data/splits.csv
+# Local scratch
+scratch/
+deploy_data/
+
+# Secrets
+.env
+.env.local
+

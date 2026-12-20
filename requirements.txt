@@ -1,18 +1,7 @@
-demoparser2
-pandas
-numpy
-pyarrow
-scipy
-duckdb
-scikit-learn
-catboost
-lightgbm
-shap
-joblib
-matplotlib
-pillow
-pytest
+# Local development: core library (editable) + API server + training/test tools
+-e packages/tracecore[parse,dev]
 fastapi
 uvicorn[standard]
 orjson
-awpy
+# optional, only for the synthetic sample-video generator:
+# opencv-python-headless
