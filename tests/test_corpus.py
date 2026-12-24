@@ -42,6 +42,28 @@ def test_extract_zip_gz_and_rejects_unsafe_paths(tmp_path):
         extract(bad, tmp_path / 'out3')
 
 
+def test_extract_falls_through_to_next_tool(tmp_path):
+    import subprocess
+    import sys
+    from tracecore.corpus.extract import _bsdtar
+    bt = _bsdtar()
+    if not bt:
+        pytest.skip('bsdtar not available')
+    (tmp_path / 'src').mkdir()
+    (tmp_path / 'src' / 'm1-inferno.dem').write_bytes(b'x')
+    arc = tmp_path / 'series.7z'
+    subprocess.run([bt, '--format', '7zip', '-cf', str(arc), '-C', str(tmp_path / 'src'), '.'], check=True)
+    out = tmp_path / 'out'
+    out.mkdir()
+    (out / 'keep.txt').write_text('mine')
+    # the first "tool" always fails (python cannot run a file called "x"); bsdtar must then succeed
+    demos = extract(arc, out, tools={'7z': sys.executable, 'bsdtar': bt})
+    assert [p.name for p in demos] == ['m1-inferno.dem']
+    assert (out / 'keep.txt').read_text() == 'mine'
+    with pytest.raises(RuntimeError, match='could not unpack'):
+        extract(arc, tmp_path / 'out2', tools={'7z': sys.executable})
+
+
 def test_mark_duplicates_keeps_first():
     df = pd.DataFrame([{c: '' for c in M.COLUMNS} | {'match_id': m, 'sha256': s} for m, s in
                        [('a', '1'), ('b', '2'), ('c', '1')]])
