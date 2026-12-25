@@ -9,7 +9,7 @@ import pandas as pd
 # computed column (players / player_rounds) -> scoreboard counter
 PAIRS = {
     'kills_sb': 'kills_total',
-    'deaths': 'deaths_total',
+    'deaths_sb': 'deaths_total',
     'assists': 'assists_total',
     'hs_kills': 'headshot_kills_total',
     'damage': 'damage_total',
@@ -25,6 +25,25 @@ def scoreboard_kills(df):
     """The scoreboard's kills are enemy kills: team kills and suicides (bomb, fall, own molotov) take
     nothing away (checked on 17 matches, logbook entry 017)."""
     return df.kills
+
+
+# Game builds up to 14107 leave bomb-explosion deaths off the scoreboard; from 14117 on they count
+# (220 matches: the split by build is clean, logbook entry 019).
+BOMB_DEATHS_COUNT_FROM = 14110
+
+
+def scoreboard_deaths(df, patch=None):
+    """TRACE counts every death; older game builds did not put dying to the bomb on the scoreboard."""
+    if patch is not None and 'bomb_deaths' in df and int(patch) < BOMB_DEATHS_COUNT_FROM:
+        return df.deaths - df.bomb_deaths
+    return df.deaths
+
+
+def patch_of(meta):
+    try:
+        return int((meta or {}).get('header', {}).get('patch_version'))
+    except (TypeError, ValueError):
+        return None
 
 
 def match_totals(scoreboard):
@@ -46,13 +65,15 @@ def round_values(scoreboard):
     return out[out.round_num > 0].dropna(subset=num, how='all').reset_index(drop=True)
 
 
-def compare(players, scoreboard):
-    """One row per (player, stat): computed, scoreboard, diff. Empty if the store has no scoreboard."""
+def compare(players, scoreboard, patch=None):
+    """One row per (player, stat): computed, scoreboard, diff. Empty if the store has no scoreboard.
+    `patch` is the demo's game build (meta header `patch_version`; see `patch_of`)."""
     if scoreboard is None or scoreboard.empty:
         return pd.DataFrame(columns=['slot', 'name', 'stat', 'computed', 'scoreboard', 'diff'])
     final = match_totals(scoreboard)
     p = players.set_index('slot').copy()
     p['kills_sb'] = scoreboard_kills(p)
+    p['deaths_sb'] = scoreboard_deaths(p, patch)
     rows = []
     for col, ref in PAIRS.items():
         if ref not in final or col not in p:

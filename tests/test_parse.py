@@ -66,3 +66,33 @@ def test_legacy_adapter_reproduces_ticks(mid):
             assert np.allclose(old[c].astype(float), new[c].astype(float), atol=1e-4), c
         else:
             assert (old[c].astype(str) == new[c].astype(str)).all(), c
+
+
+def test_older_demo_without_some_fields_still_parses(monkeypatch):
+    """2024 demos lack fields such as `ducking` and `cash_earned_total`: they get neutral values, not a failure."""
+    from pathlib import Path
+    import demoparser2
+    from tracecore.parse.demo import parse_demo
+    demo = Path(__file__).resolve().parents[1] / 'data' / 'demos' / 'Match14_last-bullet-vs-fengda-m2-mirage.dem'
+    if not demo.exists():
+        pytest.skip('demo file not available locally')
+    real = demoparser2.DemoParser
+
+    class OldDemo:
+        def __init__(self, path):
+            self._p = real(path)
+
+        def __getattr__(self, name):
+            return getattr(self._p, name)
+
+        def parse_ticks(self, props, **kw):
+            df = self._p.parse_ticks(props, **kw)
+            return df.drop(columns=[c for c in ('ducking', 'cash_earned_total') if c in df])
+
+    monkeypatch.setattr(demoparser2, 'DemoParser', OldDemo)
+    m = parse_demo(demo, match_id='old_demo_test')
+    assert m.meta['n_rounds'] == 17
+    assert {'ducking', 'cash_earned_total'} <= set(m.meta['missing_fields'])
+    assert not m.tables['frames'].is_ducking.any()
+    sb = m.tables['scoreboard']
+    assert sb.cash_earned_total.isna().all() and sb.kills_total.notna().all()

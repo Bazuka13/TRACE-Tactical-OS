@@ -177,8 +177,8 @@ WITH_SB = [m for m in store.list_matches() if not store.load_table(m, 'scoreboar
 def test_real_match_matches_scoreboard(mid):
     from tracecore import analytics
     out = analytics.run(mid, save=False)
-    cmp = R.compare(out['players'], store.load_table(mid, 'scoreboard'))
-    exact = cmp[cmp.stat.isin(['kills_sb', 'deaths', 'assists', 'hs_kills', 'k3', 'k4', 'k5'])]
+    cmp = R.compare(out['players'], store.load_table(mid, 'scoreboard'), R.patch_of(store.load_meta(mid)))
+    exact = cmp[cmp.stat.isin(['kills_sb', 'deaths_sb', 'assists', 'hs_kills', 'k3', 'k4', 'k5'])]
     assert (exact['diff'].abs() <= 1).all(), exact[exact['diff'].abs() > 1]
     dmg = cmp[cmp.stat == 'damage']
     assert (dmg['diff'].abs() / dmg.scoreboard.clip(lower=1)).max() < 0.05

@@ -189,6 +189,7 @@ def player_rounds(t):
         count(k, 'victim_slot', 'deaths'),
         count(k[k.teamkill], 'attacker_slot', 'team_kills'),
         count(k[k.suicide], 'victim_slot', 'suicides'),
+        count(k[k.weapon.astype('string').str.lower() == 'planted_c4'], 'victim_slot', 'bomb_deaths'),
         count(e[e.trade_kill], 'attacker_slot', 'trade_kills'),
         count(e[e.traded], 'victim_slot', 'traded_deaths'),
         count(e[e.weapon.astype('string').str.lower().isin(['awp'])], 'attacker_slot', 'awp_kills'),
@@ -249,7 +250,7 @@ def player_rounds(t):
     stats = pd.concat(parts, axis=1) if parts else pd.DataFrame()
     stats.index = stats.index.set_names(key)
     pr = pr.merge(stats.reset_index(), on=key, how='left')
-    int_cols = ['kills', 'hs_kills', 'deaths', 'team_kills', 'suicides', 'trade_kills', 'traded_deaths', 'awp_kills',
+    int_cols = ['kills', 'hs_kills', 'deaths', 'team_kills', 'suicides', 'bomb_deaths', 'trade_kills', 'traded_deaths', 'awp_kills',
                 'assists', 'flash_assists', 'opening_kills', 'opening_deaths', 'enemies_flashed',
                 'teammates_flashed', 'smokes_thrown', 'flashs_thrown', 'hes_thrown', 'molotovs_thrown',
                 'decoys_thrown']
@@ -308,7 +309,7 @@ def players(pr, roster):
         'rounds': g.size(),
         'kills': g.kills.sum(), 'deaths': g.deaths.sum(), 'assists': g.assists.sum(),
         'flash_assists': g.flash_assists.sum(), 'hs_kills': g.hs_kills.sum(),
-        'team_kills': g.team_kills.sum(), 'suicides': g.suicides.sum(),
+        'team_kills': g.team_kills.sum(), 'suicides': g.suicides.sum(), 'bomb_deaths': g.bomb_deaths.sum(),
         'damage': g.damage.sum(), 'utility_damage': g.utility_damage.sum(),
         'opening_kills': g.opening_kills.sum(), 'opening_deaths': g.opening_deaths.sum(),
         'trade_kills': g.trade_kills.sum(), 'traded_deaths': g.traded_deaths.sum(),

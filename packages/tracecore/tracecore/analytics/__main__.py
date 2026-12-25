@@ -48,7 +48,7 @@ def main(argv=None):
             sb = store.load_table(m, 'scoreboard')
             if sb.empty:
                 continue
-            c = R.compare(analytics.run(m, save=False)['players'], sb)
+            c = R.compare(analytics.run(m, save=False)['players'], sb, R.patch_of(store.load_meta(m)))
             parts.append(c.assign(match_id=m))
         if not parts:
             print('no stored match has a scoreboard (parser 2.1.0+, or back-fill with a local demo)')

@@ -3,7 +3,7 @@ import json
 
 from tracecore.parse import store
 
-ANALYTICS_VERSION = '1.0.0'
+ANALYTICS_VERSION = '1.1.0'
 OUTPUTS = ('player_rounds', 'players', 'rounds', 'teams')
 
 
