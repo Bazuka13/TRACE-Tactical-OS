@@ -154,13 +154,17 @@ def package(out_zip, manifest_path=M.MANIFEST, match_ids=None):
     ok = df[(df.valid == 'True') & (df.duplicate_of == '') & (df.match_id != '')]
     if match_ids is not None:
         ok = ok[ok.match_id.isin(match_ids)]
+    n = 0
     with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_STORED) as zf:  # parquet is already compressed
         zf.write(manifest_path, 'manifest.csv')
         for mid in ok.match_id:
             d = store.match_dir(mid)
-            for f in sorted(d.glob('*')):
+            if not (d / 'meta.json').exists():  # a row carried over from an earlier run's manifest
+                continue
+            for f in sorted(p for p in d.glob('*') if p.is_file()):
                 zf.write(f, 'matches/%s/%s' % (mid, f.name))
-    return len(ok)
+            n += 1
+    return n
 
 
 def _version(v):

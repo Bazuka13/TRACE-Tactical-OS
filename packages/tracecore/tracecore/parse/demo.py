@@ -42,6 +42,10 @@ FRAME_PROPS = [
     'is_defusing', 'active_weapon_name', 'inventory', 'team_num', 'is_alive',
     'last_place_name', 'approximate_spotted_by',
 ]
+REQUIRED_FRAME_PROPS = {'X', 'Y', 'Z', 'health', 'team_num', 'is_alive'}
+FRAME_DEFAULTS = {'has_helmet': False, 'has_defuser': False, 'is_scoped': False, 'ducking': False,
+                  'is_walking': False, 'is_defusing': False, 'flash_duration': 0.0, 'inventory': None,
+                  'last_place_name': '', 'approximate_spotted_by': None, 'active_weapon_name': None}
 EVENT_PLAYER_PROPS = ['X', 'Y', 'Z', 'last_place_name']
 PURCHASE_WINDOW_S = 70  # purchases up to this long before freeze-end belong to the round
 POST_ROUND_S = 7.0      # kills/damage this long after round end (exit frags, bomb deaths) belong to the round
@@ -203,6 +207,12 @@ def parse_demo(path, match_id=None):
     grid = pd.concat(parts, ignore_index=True)
 
     raw = parser.parse_ticks(FRAME_PROPS, ticks=grid.tick.tolist())
+    # older demos lack some fields (demoparser2 leaves the column out): fill a neutral value instead of failing
+    missing_props = [p for p in FRAME_PROPS if p not in raw.columns]
+    if set(missing_props) & REQUIRED_FRAME_PROPS:
+        raise ValueError('demo lacks required player fields: %s' % sorted(set(missing_props) & REQUIRED_FRAME_PROPS))
+    for p in missing_props:
+        raw[p] = FRAME_DEFAULTS.get(p, np.nan)
     raw = raw[raw.team_num.isin([2, 3])]
     raw = raw.merge(grid, on='tick')
     counts = raw.steamid.value_counts()
@@ -503,6 +513,8 @@ def parse_demo(path, match_id=None):
         'header': {k: header.get(k) for k in ('patch_version', 'server_name', 'client_name', 'demo_version_name')},
         'teams': {str(t): team_names[t] for t in (0, 1)},
         'final_score': {str(t): int(won_final.get(t, 0)) for t in (0, 1)},
+        'missing_fields': missing_props + [c for c in SCOREBOARD_PROPS if tables['scoreboard'].empty
+                                           or c not in tables['scoreboard'] or tables['scoreboard'][c].isna().all()],
         'n_rounds': int(len(rounds)),
         'n_frames': int(fr.tick.nunique()),
         'last_round_end_tick': int(final.end_tick),
@@ -556,8 +568,8 @@ def scoreboard_snapshots(parser, rounds, slot_of):
     if not rows:
         return pd.DataFrame(columns=cols)
     out = pd.concat(rows, ignore_index=True)
-    for c in SCOREBOARD_PROPS:
-        out[c] = pd.to_numeric(out[c], errors='coerce').astype('Int64')
+    for c in SCOREBOARD_PROPS:  # a counter the demo does not have (older game builds) stays missing
+        out[c] = pd.to_numeric(out[c], errors='coerce').astype('Int64') if c in out else pd.array([pd.NA] * len(out), dtype='Int64')
     out['tick'] = out.tick.astype('int64')
     out['slot'] = out.slot.astype('int64')
     return out[cols].sort_values(['round_num', 'slot']).reset_index(drop=True)

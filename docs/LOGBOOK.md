@@ -39,6 +39,7 @@ It lets us compare what we first thought against where we are now.
 | 016 | 2026-12-25 | P2 | STAGE-START | Exact match analytics; correction: P1 corpus target (300) not yet met |
 | 017 | 2026-12-25 | P2 | STAGE-END | Analytics + parser 2.1.0; kills/HS/multi-kills equal the game's scoreboard on all 180 players |
 | 018 | 2026-12-25 | P1/P2 | CHANGE | P1 + P2 merged into master; Kaggle run 2 = refresh of run 1 with parser 2.1.0 + new series toward 300 maps |
+| 019 | 2026-12-26 | P1d | STAGE-END | Kaggle run 2: corpus 241 maps; 2024 demos failed on a missing field (fixed); bomb-death rule by game build; run 3 set up |
 
 ---
 
@@ -1121,3 +1122,47 @@ new corpus, LLM match summary). In parallel: Kaggle batches to reach 300+ maps w
   (matched by match id or demo hash); same or older versions are still skipped. Local demos are already 2.1.0.
 - After import: analytics for every store and `analytics validate` on all stores with a scoreboard
   (from now on including the Kaggle maps of every map pool, not only Mirage).
+
+---
+
+## Entry 019 — Kaggle run 2 imported; parser and scoreboard fixes; run 3 set up
+
+**Date:** 2026-12-26  **Type:** STAGE-END  **Phase:** P1d (corpus), checks from P2
+
+### 19.1 Run 2
+- 120 series, **300 maps tried in 5 h 26 min: 203 parsed, 97 failed**; 1.1 GB bundle.
+- Import: **202 maps** (80 of them replaced run 1's parser-2.0.0 copies, 1 already present as local Match02).
+- Corpus now **245 stores = 241 usable unique maps** (4 duplicates) over 10 maps: Mirage 63, Dust2 40, Inferno 34,
+  Nuke 30, Ancient 26, Anubis 19, Overpass 10, Cache 9, Train 7, Vertigo 3. Still short of the 300 target (Entry 016).
+- 25 stores are still parser 2.0.0: almost all belong to series that failed in run 2, so run 3 refreshes them.
+
+### 19.2 ISSUE: 97 maps failed on fields older demos lack (fixed)
+- 94 maps: `KeyError 'cash_earned_total'`; 3 maps: no `ducking` field. All from **2024 events**: older game builds do not
+  have these fields, and demoparser2 leaves the column out instead of returning empty values.
+- Fix: missing optional player fields get a neutral value (not crouching, no flash, no place, ...), a missing scoreboard
+  counter stays empty; only position, health, team and alive are required. The store's `meta.json` lists them under
+  `missing_fields`. Test: a real demo parsed with those fields removed. The parser version stays **2.1.0**: output for
+  every demo that parsed before is unchanged.
+- `package()` now counts only stores present in that session (the manifest can carry rows from an earlier run).
+
+### 19.3 Scoreboard check on 220 matches (2,200 player-matches, all map pools)
+| Stat | Exact | Difference |
+|---|---|---|
+| Kills, headshots, 3k / 4k / ace | **2,200 / 2,200** each | 0 |
+| Deaths | 2,174 / 2,200 | 26 in total (104 before the rule below) |
+| Assists | 2,194 / 2,200 | 6 |
+| Damage | — | per match: median 0.27%, 90% under 0.46%, 99% under 1.85% |
+
+- **Bomb deaths, by game build:** on builds up to **14107** the scoreboard does not count dying to the bomb as a death;
+  from **14117** on it does (91 matches with bomb deaths: 34 vs 57, no exception). TRACE's own `deaths` keeps every
+  death; the check uses `reference.scoreboard_deaths(players, patch)` with the build from `meta.header.patch_version`.
+  New per-player column `bomb_deaths`. Analytics version 1.1.0.
+- **Damage outlier:** NAVI vs 3DMAX (EWC 2025, Ancient) is 14.6% under, all of it in rounds 1-12, while kills are exact:
+  the demo is missing hit events for that half. A data problem in that file, not a rule; left as is.
+- Analytics on all 245 stores: 152 s, 0 failures. Tests: **322 passed** (more real stores are now parametrised).
+
+### 19.4 Run 3 (set up)
+- Run 2's manifest is uploaded as a private Kaggle dataset (`trace-corpus-manifest`) and attached to the notebook.
+- New notebook setting `RETRY_FAILED`: series that failed in the attached run are taken again (whole series), then new
+  ones. `N_SERIES = 100` = the 40 failed series + 60 new; about 4.5 h expected.
+- Expected after import: all stores on parser 2.1.0 and well over 300 maps.
