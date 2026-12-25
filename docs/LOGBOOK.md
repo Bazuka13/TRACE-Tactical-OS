@@ -38,6 +38,7 @@ It lets us compare what we first thought against where we are now.
 | 015 | 2026-12-25 | P1d | STAGE-END | First Kaggle run: 102 new pro maps, 0 failed; corpus 119 maps over 10 maps; callouts 92–99% |
 | 016 | 2026-12-25 | P2 | STAGE-START | Exact match analytics; correction: P1 corpus target (300) not yet met |
 | 017 | 2026-12-25 | P2 | STAGE-END | Analytics + parser 2.1.0; kills/HS/multi-kills equal the game's scoreboard on all 180 players |
+| 018 | 2026-12-25 | P1/P2 | CHANGE | P1 + P2 merged into master; Kaggle run 2 = refresh of run 1 with parser 2.1.0 + new series toward 300 maps |
 
 ---
 
@@ -1104,3 +1105,19 @@ Findings along the way:
 ### 17.6 Next
 P3: platform + team app MVP (accounts, upload flow, the team match page on top of these analytics, M1 retrained on the
 new corpus, LLM match summary). In parallel: Kaggle batches to reach 300+ maps with parser 2.1.0.
+
+---
+
+## Entry 018 — P1 and P2 merged; Kaggle run 2 planned
+
+**Date:** 2026-12-25  **Type:** CHANGE  **Phase:** P1/P2
+
+- Phase 1 (PR #2) and Phase 2 (`phase2-analytics`) are merged into `master`; new work branches from `master`.
+- The Kaggle notebook installs from `master` and takes **120 series** in one run, without attaching run 1's
+  output. With the same seed the spread lists the same series first, so the run (a) re-parses run 1's 40 series with
+  parser 2.1.0 (scoreboard, post-round events) and (b) adds about 80 new series, aiming at the 300-map target.
+  Estimated 5 h (run 1: 40 series in 1 h 42 min), inside the 10.5 h budget.
+- `corpus import` now **replaces** a stored match when the bundle's copy comes from a newer parser
+  (matched by match id or demo hash); same or older versions are still skipped. Local demos are already 2.1.0.
+- After import: analytics for every store and `analytics validate` on all stores with a scoreboard
+  (from now on including the Kaggle maps of every map pool, not only Mirage).

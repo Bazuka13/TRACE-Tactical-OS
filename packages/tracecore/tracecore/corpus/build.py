@@ -163,12 +163,29 @@ def package(out_zip, manifest_path=M.MANIFEST, match_ids=None):
     return len(ok)
 
 
+def _version(v):
+    try:
+        return tuple(int(x) for x in str(v).split('.'))
+    except ValueError:
+        return (0,)
+
+
+def _stored_version(mid):
+    from tracecore.parse import store
+    p = store.match_dir(mid) / 'meta.json'
+    return _version(json.loads(p.read_text()).get('parser_version', '0')) if p.exists() else None
+
+
 def import_bundle(bundle, manifest_path=M.MANIFEST, log=print):
-    """Merge a corpus zip (from package()) into local data/matches + manifest, skipping known demos."""
+    """Merge a corpus zip (from package()) into local data/matches + manifest, skipping known demos.
+
+    A demo that is already stored is replaced when the bundle's copy was built by a newer parser
+    (a refresh run); otherwise it is skipped."""
     from tracecore.parse import store
     local = M.load(manifest_path)
     shas = known_shas(local)
-    added, dupes = [], 0
+    by_sha = {s: m for s, m in zip(local.sha256, local.match_id) if s and m}
+    added, dupes, upgraded = [], 0, 0
     with zipfile.ZipFile(bundle) as zf:
         names = zf.namelist()
         with zf.open('manifest.csv') as f:
@@ -182,13 +199,21 @@ def import_bundle(bundle, manifest_path=M.MANIFEST, log=print):
             mid = r['match_id']
             if not mid or r['valid'] != 'True' or r['duplicate_of']:
                 continue
-            if r['sha256'] in shas or (store.match_dir(mid) / 'meta.json').exists():
-                dupes += 1
-                continue
             prefix = 'matches/%s/' % mid
             members = [n for n in names if n.startswith(prefix) and not n.endswith('/')]
             if not members:
                 continue
+            old = mid if (store.match_dir(mid) / 'meta.json').exists() else by_sha.get(r['sha256'])
+            if old is not None or r['sha256'] in shas:
+                old_v = _stored_version(old) if old is not None else None
+                new_v = (_version(json.loads(zf.read(prefix + 'meta.json')).get('parser_version', '0'))
+                         if prefix + 'meta.json' in names else (0,))
+                if old_v is None or new_v <= old_v:
+                    dupes += 1
+                    continue
+                shutil.rmtree(store.match_dir(old))       # older parser output, replaced below
+                local = local[local.match_id != old]
+                upgraded += 1
             d = store.match_dir(mid)
             d.mkdir(parents=True, exist_ok=True)
             for n in members:
@@ -201,5 +226,5 @@ def import_bundle(bundle, manifest_path=M.MANIFEST, log=print):
             rows.append({c: r.get(c, '') for c in M.COLUMNS})
             added.append(mid)
     M.save(M.mark_duplicates(M.append(local, rows)), manifest_path)
-    log('imported %d matches (%d already present)' % (len(added), dupes))
+    log('imported %d matches (%d replaced an older parse, %d already present)' % (len(added), upgraded, dupes))
     return added
