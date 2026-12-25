@@ -45,6 +45,31 @@ docs/                 plan and logbook
 | `kills`, `damage`, `shots` | combat events with positions and modifiers (headshot, wallbang, through smoke, …) |
 | `grenades`, `throws`, `utility`, `flashes` | grenade detonations, smoke/molotov areas with real durations, blinds |
 | `bomb`, `purchases` | plant/defuse/explode/pickup/drop; every purchase with cost |
+| `scoreboard` | the game's own scoreboard counters per player after every round (parser 2.1.0+), the reference for analytics |
+| `analytics/` | exact analytics: `players`, `player_rounds`, `rounds`, `teams` (see below) |
+
+## Exact analytics
+
+```bash
+python -m tracecore.analytics run          # analytics for every stored match -> data/matches/<id>/analytics/
+python -m tracecore.analytics validate     # compare with the game's scoreboard on every match that has one
+python -m tracecore.analytics show ID      # player table of one match
+python -m tracecore.analytics scout NAVI --map de_mirage   # scouting report across stored matches
+```
+
+- **Players:** K/D/A, flash assists, ADR, KAST, HS%, opening duels, trade kills and traded deaths (5 s),
+  2k–5k rounds, clutches (1vX, won), utility damage, enemies flashed and blind time, grenades used,
+  time alive, distance, money spent, value lost and saved. Where the demo has the game's scoreboard,
+  its own figures ride along (`damage_game`, `enemies_flashed_game`, `mvps`, `score`).
+- **Rounds:** buy type per side (eco / semi-eco / semi-buy / full / pistol), plant site and time, end
+  reason, opening kill, clutches, survivors. **Teams:** side win rates, pistols and conversions,
+  results by buy type, anti-eco, post-plant and retakes.
+- **Spatial:** heatmaps per player/side/round phase; utility landing spots (clustered, with callouts).
+- **Scouting:** per team and map: site choice by buy type, CT setups and each player's CT spot, AWP spots,
+  common T-side utility, and player numbers with a heuristic role.
+- **Checked against the game:** on 17 matches, kills, headshots and 3k/4k/ace rounds match the
+  scoreboard exactly for every player; deaths and assists for all but 3 of 180; damage within
+  0.2–0.4% (fractional health). See logbook entry 017 for the details.
 
 ## Map geometry
 
@@ -62,7 +87,7 @@ python -m tracecore.geometry evaluate     # line of sight vs the game's own spot
   It agrees with the game's own spotting at F1 0.535 vs 0.010 for the old 2D wall model.
   `visibility.parquet` holds per player-frame bitmasks: `los_mask`, `sees_mask`, `spotted_by`.
 - **Callouts:** `tracecore.geometry.callouts.places(map, xs, ys, zs)` names any position
-  (92.7% agreement with the game on held-out matches).
+  (92–99% agreement with the game on held-out matches, depending on the map).
 
 ## How it works
 
@@ -147,6 +172,9 @@ API (no accounts yet; everything belongs to a default dev organisation):
 | `GET` | `/api/v1/jobs/{id}` | job status, result, error |
 | `GET` | `/api/v1/matches` | list matches |
 | `GET` | `/api/v1/matches/{id}` | match detail: teams, score, players, round results, validation |
+| `GET` | `/api/v1/matches/{id}/stats` | exact analytics: players, team results, rounds |
+| `GET` | `/api/v1/matches/{id}/heatmap` | position heatmap grid (`side`, `slot`, `phase`, `bins`) |
+| `GET` | `/api/v1/scouting?team=&map=` | scouting report across stored matches |
 
 ## Deployment (single server)
 

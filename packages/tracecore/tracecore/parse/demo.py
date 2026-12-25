@@ -4,8 +4,8 @@
 Tables produced (all coordinates in world units; ticks at 64 Hz):
   rounds     one row per live round: start/end, winner, reason, bomb, score, team names, equipment
   frames     every STEP-th tick of every live round, one row per player (10 per frame)
-  kills      player_death with positions, weapon and modifiers
-  damage     player_hurt with positions
+  kills      player_death with positions, weapon and modifiers (post_round: after round end, 2.1.0+)
+  damage     player_hurt with positions (post_round as for kills)
   shots      weapon_fire with shooter position and view angles
   grenades   detonations of every grenade type (+ throws), with positions
   utility    smoke and molotov areas with real start/end ticks
@@ -13,6 +13,7 @@ Tables produced (all coordinates in world units; ticks at 64 Hz):
   bomb       plant / explode / defuse / pickup / drop
   purchases  every item bought or sold, assigned to its round
   roster     the 10 players: slot, steamid, name, team
+  scoreboard the game's own scoreboard counters per player, snapshot after every round (2.1.0+)
 """
 import hashlib
 import time
@@ -24,7 +25,16 @@ import pandas as pd
 
 from tracecore.config import TICK_RATE, STEP
 
-PARSER_VERSION = '2.0.0'
+PARSER_VERSION = '2.1.0'
+
+# The in-game scoreboard counters (cumulative per player); snapshot after every round as the
+# reference that exact analytics are checked against (tracecore.analytics.reference).
+SCOREBOARD_PROPS = [
+    'kills_total', 'deaths_total', 'assists_total', 'headshot_kills_total', 'damage_total',
+    'utility_damage_total', 'enemies_flashed_total', 'alive_time_total', 'objective_total',
+    'cash_earned_total', '3k_rounds_total', '4k_rounds_total', 'ace_rounds_total', 'mvps', 'score',
+]
+SCOREBOARD_TAIL_S = 20.0  # after the last round: how far to look for the final counters
 
 FRAME_PROPS = [
     'X', 'Y', 'Z', 'yaw', 'pitch', 'health', 'armor_value', 'has_helmet', 'has_defuser',
@@ -34,6 +44,7 @@ FRAME_PROPS = [
 ]
 EVENT_PLAYER_PROPS = ['X', 'Y', 'Z', 'last_place_name']
 PURCHASE_WINDOW_S = 70  # purchases up to this long before freeze-end belong to the round
+POST_ROUND_S = 7.0      # kills/damage this long after round end (exit frags, bomb deaths) belong to the round
 
 
 @dataclass
@@ -98,6 +109,13 @@ def build_rounds(parser):
     r = pd.merge_asof(fe.sort_values('start_tick'), en.sort_values('end_tick'),
                       left_on='start_tick', right_on='end_tick', direction='forward')
     r = r.dropna(subset=['end_tick']).drop_duplicates('end_tick', keep='last')
+    # A knife round or a restart before the real match ends with begin_new_match, which also resets
+    # the game's counters: the match is what comes after the last one.
+    nm = _ev(parser, 'begin_new_match')
+    if not nm.empty:
+        later = r[r.start_tick > int(nm.tick.max())]
+        if len(later):
+            r = later
     w = r['winner'].astype(str).str.upper()
     r['winner_side'] = np.select([w.isin(['T', '2', 'TERRORIST']),
                                   w.isin(['CT', '3', 'COUNTERTERRORIST', 'COUNTER-TERRORIST'])],
@@ -109,24 +127,27 @@ def build_rounds(parser):
     return r[['round_num', 'start_tick', 'end_tick', 'winner_side', 'reason']]
 
 
-def assign_round(ticks, rounds, lead_s=0.0):
+def assign_round(ticks, rounds, lead_s=0.0, tail_s=0.0):
     """Round number for each event tick, or 0 when it falls outside every round window.
 
     A round's window is (previous round end, end_tick], cut to at most `lead_s`
-    seconds before its freeze-end (so warmup/timeout events are not attached).
+    seconds before its freeze-end (so warmup/timeout events are not attached), and extended
+    `tail_s` seconds past its end (never into the next round's window) for post-round events.
     """
     ticks = np.asarray(ticks, dtype='int64')
     if len(rounds) == 0 or len(ticks) == 0:
         return np.zeros(len(ticks), dtype='int64')
-    ends = rounds.end_tick.to_numpy()
-    starts = rounds.start_tick.to_numpy()
+    ends = rounds.end_tick.to_numpy('int64')
+    starts = rounds.start_tick.to_numpy('int64')
     prev_end = np.r_[-1, ends[:-1]]
     lo = np.maximum(prev_end, starts - int(lead_s * TICK_RATE))
-    idx = np.searchsorted(ends, ticks, side='left')
+    hi = ends + int(tail_s * TICK_RATE)
+    hi[:-1] = np.minimum(hi[:-1], lo[1:])
+    idx = np.searchsorted(hi, ticks, side='left')
     out = np.zeros(len(ticks), dtype='int64')
-    ok = idx < len(ends)
+    ok = idx < len(hi)
     j = idx[ok]
-    inside = (ticks[ok] > lo[j]) & (ticks[ok] <= ends[j])
+    inside = (ticks[ok] > lo[j]) & (ticks[ok] <= hi[j])
     res = np.where(inside, rounds.round_num.to_numpy()[j], 0)
     out[ok] = res
     return out
@@ -315,8 +336,9 @@ def parse_demo(path, match_id=None):
         for c in ('headshot', 'penetrated', 'thrusmoke', 'noscope', 'attackerblind', 'assistedflash', 'attackerinair'):
             kills[c] = k[c].fillna(False).astype(bool) if c in k else False
         kills['distance'] = pd.to_numeric(k.get('distance'), errors='coerce')
-        kills['round_num'] = assign_round(kills.tick, rounds)
+        kills['round_num'] = assign_round(kills.tick, rounds, tail_s=POST_ROUND_S)
         kills = kills[kills.round_num > 0].reset_index(drop=True)
+        kills['post_round'] = kills.tick.to_numpy() > kills.round_num.map(rounds.set_index('round_num').end_tick).to_numpy()
     else:
         kills = pd.DataFrame()
     tables['kills'] = kills
@@ -332,8 +354,9 @@ def parse_demo(path, match_id=None):
         dmg['dmg_health'] = pd.to_numeric(h['dmg_health'], errors='coerce')
         dmg['dmg_armor'] = pd.to_numeric(h['dmg_armor'], errors='coerce')
         dmg['health_after'] = pd.to_numeric(h['health'], errors='coerce')
-        dmg['round_num'] = assign_round(dmg.tick, rounds)
+        dmg['round_num'] = assign_round(dmg.tick, rounds, tail_s=POST_ROUND_S)
         dmg = dmg[dmg.round_num > 0].reset_index(drop=True)
+        dmg['post_round'] = dmg.tick.to_numpy() > dmg.round_num.map(rounds.set_index('round_num').end_tick).to_numpy()
     else:
         dmg = pd.DataFrame()
     tables['damage'] = dmg
@@ -463,6 +486,9 @@ def parse_demo(path, match_id=None):
         purchases = pd.DataFrame()
     tables['purchases'] = purchases
 
+    # ---------- scoreboard (reference counters) ----------
+    tables['scoreboard'] = scoreboard_snapshots(parser, rounds, slot_of)
+
     final = rounds.iloc[-1]
     won_final = rounds.winner_team_id.value_counts()
     meta = {
@@ -483,6 +509,71 @@ def parse_demo(path, match_id=None):
         'parse_seconds': round(time.time() - t0, 1),
     }
     return MatchData(match_id=match_id, meta=meta, tables=tables)
+
+
+def scoreboard_snapshots(parser, rounds, slot_of):
+    """The game's scoreboard counters for every player, read shortly after each round ends.
+
+    One row per (round_num, slot); values are cumulative over the match. Several counters (damage,
+    for one) are only updated at round_officially_ended, about 5 s after round_end, so each snapshot
+    is taken one tick before the next round starts. For the last round, the latest tick the demo has
+    within SCOREBOARD_TAIL_S of its end is used.
+
+    Round 0 is a baseline taken one tick before the first live round: a demo that starts partway into
+    a match (or counters left over from warmup) make it non-zero, and stats compare against
+    final - baseline.
+    """
+    cols = ['round_num', 'slot', 'tick'] + SCOREBOARD_PROPS
+    ends = rounds.end_tick.to_numpy('int64')
+    starts = rounds.start_tick.to_numpy('int64')
+    base = max(int(starts[0]) - 1, 0)
+    snap = np.r_[starts[1:] - 1, -1]
+    tail = [int(ends[-1]) + s * TICK_RATE // 2 for s in range(int(2 * SCOREBOARD_TAIL_S) + 1)]
+    want = sorted(set(snap[:-1].tolist()) | set(tail) | {base})
+    try:
+        d = parser.parse_ticks(SCOREBOARD_PROPS, ticks=want)
+    except Exception:
+        return pd.DataFrame(columns=cols)
+    if d is None or len(d) == 0:
+        return pd.DataFrame(columns=cols)
+    d = d[d.steamid.astype('int64').isin(slot_of.keys())].copy()
+    d['slot'] = d.steamid.astype('int64').map(slot_of)
+    rows = []
+    b = d[d.tick == base].drop_duplicates('slot', keep='last')
+    if len(b):
+        rows.append(b.assign(round_num=0))
+    last = len(rounds) - 1
+    for i, rn in enumerate(rounds.round_num.to_numpy()):
+        if i == last:  # the latest tick the demo still has after the final round
+            at = d[d.tick.isin(tail)]
+            at = at[at.tick == at.tick.max()] if len(at) else at
+        else:
+            at = d[d.tick == snap[i]]
+        if at.empty:
+            continue
+        at = at.drop_duplicates('slot', keep='last')
+        rows.append(at.assign(round_num=int(rn)))
+    if not rows:
+        return pd.DataFrame(columns=cols)
+    out = pd.concat(rows, ignore_index=True)
+    for c in SCOREBOARD_PROPS:
+        out[c] = pd.to_numeric(out[c], errors='coerce').astype('Int64')
+    out['tick'] = out.tick.astype('int64')
+    out['slot'] = out.slot.astype('int64')
+    return out[cols].sort_values(['round_num', 'slot']).reset_index(drop=True)
+
+
+def add_scoreboard(match_id, demo_path):
+    """Back-fill the scoreboard table into an existing store from its demo (no full re-parse)."""
+    from demoparser2 import DemoParser
+    from tracecore.parse import store
+
+    rounds = store.load_table(match_id, 'rounds')
+    roster = store.load_table(match_id, 'roster')
+    slot_of = {int(s): int(i) for s, i in zip(roster.steamid, roster.slot)}
+    sb = scoreboard_snapshots(DemoParser(str(demo_path)), rounds, slot_of)
+    store.save_table(match_id, 'scoreboard', sb)
+    return sb
 
 
 def _flashes(parser, grenades, slot_of, fr):

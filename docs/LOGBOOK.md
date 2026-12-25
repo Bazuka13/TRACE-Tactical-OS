@@ -36,6 +36,8 @@ It lets us compare what we first thought against where we are now.
 | 013 | 2026-12-20 | P1d | STAGE-START | Corpus growth: Kaggle builder over the gated HF cs2dem dataset |
 | 014 | 2026-12-20 | P1d | PROGRESS | Corpus tooling + Kaggle notebook done and tested; waiting on account setup |
 | 015 | 2026-12-25 | P1d | STAGE-END | First Kaggle run: 102 new pro maps, 0 failed; corpus 119 maps over 10 maps; callouts 92–99% |
+| 016 | 2026-12-25 | P2 | STAGE-START | Exact match analytics; correction: P1 corpus target (300) not yet met |
+| 017 | 2026-12-25 | P2 | STAGE-END | Analytics + parser 2.1.0; kills/HS/multi-kills equal the game's scoreboard on all 180 players |
 
 ---
 
@@ -972,3 +974,133 @@ After that, the notebook is pushed and run via the Kaggle CLI from this machine,
 
 ### 15.7 Phase 1 status
 P1a–P1d are complete. **Phase 1 (data foundation) is done**; next is P2 (exact match analytics).
+
+---
+
+## Entry 016 — P2 start: exact match analytics
+
+**Date:** 2026-12-25  **Type:** STAGE-START  **Phase:** P2  **Branch:** `phase2-analytics` (from `phase1-data-foundation`; Phase 1 is in PR #2)
+
+### 16.1 Correction to Entry 015
+Entry 015 called Phase 1 done. The plan's P1 exit criterion was **300+ matches processed**; the corpus
+has **119**. All P1 *tooling* is done and verified, so P2 starts now, and the remaining corpus batches
+(about two more Kaggle runs, one click each) run alongside P2. P1 counts as fully done once the corpus passes 300.
+
+### 16.2 Goal
+Everything in plan §5.1 that can be computed exactly, with no model: per-player, per-round and per-team stats,
+economy, trades, utility, heatmaps and cross-match scouting. Plan exit check: **stats match a trusted
+reference on sampled matches.**
+
+### 16.3 The reference: the game's own scoreboard
+- HLTV forbids scraping, so HLTV pages are not used.
+- Every demo records the in-game scoreboard counters per player (`kills_total`, `deaths_total`,
+  `assists_total`, `headshot_kills_total`, `damage_total`, `utility_damage_total`, `enemies_flashed_total`,
+  `alive_time_total`, `3k/4k/ace_rounds_total`, `mvps`, `cash_earned_total`, …). demoparser2 reads them.
+- First check, on Match01: kills computed from the kills table equal the scoreboard for **all 10 players**.
+- **Parser 2.1.0** will snapshot these counters after every round into a new `scoreboard` table. That gives a
+  reference per round, not only per match. Existing stores with a local demo (the 17 local matches) are
+  back-filled; new Kaggle batches get it automatically. The 102 Kaggle stores from Entry 015 have no
+  demo any more; they still get full analytics, but no reference check unless a later batch re-parses them.
+
+### 16.4 Design: `tracecore.analytics`
+- **Players** (per round, then per match): K/D/A, flash assists, ADR (damage capped at the victim's
+  remaining health), KAST, HS%, opening duels, trade kills and traded deaths (5 s window), multi-kills,
+  clutches (1vX and result), utility damage, enemies flashed and blind time, grenades used by type,
+  time alive, distance moved, economy (start money, spent, equipment value, value lost on death, saved).
+- **Rounds:** buy type per side from equipment value, plant/defuse timing and site, end reason, opening kill,
+  man-advantage timeline, clutch, post-plant outcome.
+- **Teams:** T/CT win rates, pistol rounds and conversions, win rate by buy type (eco/force/full, anti-eco),
+  retakes, plant-site split.
+- **Spatial:** heatmaps per player/side/round phase; utility landing clusters with callout names.
+- **Scouting** (across matches by team): site preferences by buy type, CT setups at fixed round times, AWP positions,
+  common utility, heuristic player roles (role *models* are M7 in P4).
+- **Validation:** compare with the scoreboard per match and per round, and report every mismatch.
+- **Outputs:** parquet tables in each match store under `analytics/`; the platform ingest job computes them;
+  API v1 gets stats endpoints. The web front end is P3.
+
+### 16.5 Exit criteria
+- On every match that has a scoreboard: kills, deaths, assists, headshots, damage, utility damage, enemies flashed and
+  multi-kill rounds **equal the scoreboard exactly**, or any difference is explained and documented.
+- Analytics run on all 119 stores without errors.
+- Scouting queries answer for any team with 2 or more matches.
+- Tests cover the definitions on small hand-made cases.
+
+---
+
+## Entry 017 — P2 complete: exact match analytics
+
+**Date:** 2026-12-25  **Type:** STAGE-END  **Phase:** P2  **Branch:** `phase2-analytics`
+
+### 17.1 Parser 2.1.0: fixes found by checking against the scoreboard
+| Issue | Effect before | Fix |
+|---|---|---|
+| **Knife round counted as round 1** (`regain-vs-wanted-goons`: knife kills, then warmup and `begin_new_match`) | wrong round 1, wrong score (Match15 now 3–13 over 16 rounds) | the match starts after the last `begin_new_match` |
+| **Post-round events dropped** (bomb deaths a tick after round end, "world" deaths after the last round, exit frags) | missing deaths and damage | kills/damage up to 7 s after round end belong to the round, flagged `post_round` |
+| **No reference** | nothing to check stats against | new `scoreboard` table: the game's counters per player after every round |
+
+Scoreboard timing: counters such as damage update at `round_officially_ended` (about 5 s after round end),
+so each snapshot is one tick before the next round starts. A **round-0 baseline** is taken just before the
+first live round, because 3 demos (Match06, 07, 13) start partway into the match with counters already non-zero.
+The 18 local demos were re-parsed (and visibility redone); the 102 Kaggle stores are still 2.0.0 (see 17.5).
+
+### 17.2 Built: `tracecore.analytics`
+- `match.py`: `player_rounds`, `players`, `rounds`, `teams` tables (definitions in the module docstring):
+  K/D/A, flash assists, ADR, KAST, HS%, opening duels, trades (5 s), 2k–5k, clutches 1vX, utility damage,
+  enemies flashed and blind time, grenades by type, time alive, distance, spent / value lost / saved;
+  buy type per side (team equipment at the end of buy time: eco < 5k, semi-eco < 10k, semi-buy < 20k, full; pistol
+  rounds named apart), plant site and time, opening kill, clutches, survivors; team side win rates, pistols and
+  conversions, results by buy type, anti-eco, post-plant and retakes.
+- `reference.py`: comparison with the scoreboard (match totals = final − baseline; per-round values).
+- `spatial.py`: heatmaps (64×64 radar grid, per player/side/phase/level); utility landing spots (DBSCAN, with callouts).
+- `scouting.py`: per team and map: record, T-side site choice by buy type and plant timing, CT setups, each player's
+  CT spot, AWP spots, common T-side utility, player numbers and a heuristic role (AWPer / entry / lurker / rifler).
+- CLI `python -m tracecore.analytics run | validate | show | scout`; outputs go to `data/matches/<id>/analytics/`.
+- Platform: the ingest job computes analytics (a failure does not fail the match). API v1:
+  `GET /matches/{id}/stats`, `GET /matches/{id}/heatmap`, `GET /scouting?team=&map=`.
+  The endpoints read the store from object storage when no local copy is kept.
+
+### 17.3 Check against the game's scoreboard (17 unique matches, 180 player-matches)
+| Stat | Exact | Difference |
+|---|---|---|
+| Kills | **180/180** | 0 |
+| Headshot kills | **180/180** | 0 |
+| 3k / 4k / ace rounds | **180/180** each | 0 |
+| Deaths | 178/180 | 2 deaths in total |
+| Assists | 179/180 | 1 |
+| Damage | ±1 HP per player-round | **0.2–0.4% per match** (Match12: 2.0%, see below) |
+| Utility damage | — | 3.6% under the game's figure, always under |
+| Enemies flashed | 54/180 | the game's rule is not recoverable from the demo |
+
+Findings along the way:
+- **Damage rule:** the game counts each hit's reported damage capped at *100 minus the damage the victim already
+  took that round*, not the rounded `health` after the hit (Match01: 173 → 53 HP off). The ±1 that remains is
+  fractional health, which whole-number events cannot reproduce.
+- **Kills:** team kills, bomb deaths, fall/"world" deaths and dying in your own molotov take **nothing** away from
+  the scoreboard's kills (the -1 rule assumed at first was wrong).
+- **Utility damage** is always slightly under: burn damage arrives in fractional ticks that events report as whole numbers.
+- **Enemies flashed:** the closest rule (alive enemy, blinded > 1.0 s) is 14% off per player; no threshold
+  reproduces the game. TRACE keeps its documented rule, and stores with a scoreboard also carry the game's own
+  figure (`enemies_flashed_game`, also `damage_game`, `utility_damage_game`, `mvps`, `score`) for reports.
+- **Match12 round 7:** the game's damage counter jumped by 357 for one player while the event log has 313 raw
+  (200 capped), with no reconnect or bot takeover. A scoreboard anomaly, left as is.
+
+### 17.4 Runs and tests
+- Analytics on **all 123 stores in 67 s, 0 failures** (about 0.5 s per match).
+- Scouting works for any team with 2+ maps; e.g. MOUZ (17 maps) correctly shows torzsi as AWPer (53% of kills by AWP)
+  and xertioN as entry; NAVI on Mirage shows Aleksib anchoring Truck in 59% of CT rounds.
+- Tests: `tests/test_analytics.py` (definitions on hand-made matches, scoreboard check on real stores, scouting);
+  platform end-to-end now checks analytics in storage and the stats/heatmap endpoints. **199 passed.**
+- The Kaggle notebook now installs from `phase2-analytics`, so new batches get parser 2.1.0.
+
+### 17.5 Limits and carried forward
+- The 102 Kaggle stores from Entry 015 are parser 2.0.0: no scoreboard and no post-round events (about one death
+  per match missing). A refresh run on Kaggle with 2.1.0 fixes them; new batches are 2.1.0 already.
+- Corpus is still 119 maps (P1 target 300, Entry 016).
+- Roles are rules, not a model (M7 in P4). CT setups use fine callouts, so whole-team setups are fragmented;
+  per-player CT spots are the more useful view.
+- Scouting reads the local match stores; P3 moves it onto the platform database per organisation.
+- HLTV-style Rating and impact (WPA) are not computed here: impact needs the win-probability model (M8, P4).
+
+### 17.6 Next
+P3: platform + team app MVP (accounts, upload flow, the team match page on top of these analytics, M1 retrained on the
+new corpus, LLM match summary). In parallel: Kaggle batches to reach 300+ maps with parser 2.1.0.

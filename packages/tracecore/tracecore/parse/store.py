@@ -9,7 +9,7 @@ from tracecore.config import DATA
 
 MATCHES = DATA / 'matches'
 TABLES = ('rounds', 'frames', 'roster', 'kills', 'damage', 'shots', 'grenades', 'throws',
-          'utility', 'flashes', 'bomb', 'purchases')
+          'utility', 'flashes', 'bomb', 'purchases', 'scoreboard')  # scoreboard: parser 2.1.0+
 
 
 def match_dir(match_id):
@@ -42,6 +42,14 @@ def load_table(match_id, name, columns=None):
     if not p.exists():
         return pd.DataFrame()
     return pd.read_parquet(p, columns=columns)
+
+
+def save_table(match_id, name, df):
+    """Write (or replace) one table of an existing store."""
+    d = match_dir(match_id)
+    if not (d / 'meta.json').exists():
+        raise FileNotFoundError('no store for %s' % match_id)
+    df.to_parquet(d / (name + '.parquet'), index=False)
 
 
 def load_validation(match_id):
