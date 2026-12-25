@@ -108,6 +108,87 @@ def list_matches(status: str | None = None, limit: int = 100):
         return {'matches': [match_summary(m) for m in s.scalars(q)]}
 
 
+def _ready_match(s, match_id):
+    m = s.get(Match, _uuid(match_id, 'match'))
+    if m is None:
+        raise HTTPException(404, 'match not found')
+    if m.status != 'ready':
+        raise HTTPException(409, 'match is %s' % m.status)
+    return m
+
+
+def _store_table(m, rel):
+    """One parquet file of a match store: the local copy when it is kept, else from object storage."""
+    import pandas as pd
+    from tracecore.parse import store
+    from traceplatform.storage import get_storage
+    local = store.match_dir(str(m.id)) / rel
+    if local.exists():
+        return pd.read_parquet(local)
+    if not m.store_prefix:
+        raise HTTPException(404, '%s not available' % rel)
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / Path(rel).name
+        try:
+            get_storage().get_file(m.store_prefix + rel, p)
+        except Exception:
+            raise HTTPException(404, '%s not available for this match (processed before analytics existed?)' % rel)
+        return pd.read_parquet(p)
+
+
+def _records(df):
+    import json
+    return json.loads(df.to_json(orient='records'))
+
+
+@router.get('/matches/{match_id}/stats')
+def match_stats(match_id: str):
+    """Exact analytics of a match: per-player totals, per-team results and the round list."""
+    ensure_db()
+    with session_scope() as s:
+        m = _ready_match(s, match_id)
+        return {'match_id': str(m.id), 'map': m.map_name, 'teams': [m.team0_name, m.team1_name],
+                'players': _records(_store_table(m, 'analytics/players.parquet')),
+                'teams_stats': _records(_store_table(m, 'analytics/teams.parquet')),
+                'rounds': _records(_store_table(m, 'analytics/rounds.parquet'))}
+
+
+@router.get('/matches/{match_id}/heatmap')
+def match_heatmap(match_id: str, side: int | None = None, slot: int | None = None, phase: str | None = None,
+                  bins: int = 64):
+    """Alive-player position counts on a bins x bins radar grid (rows = image y), per vertical level."""
+    from tracecore.analytics import spatial
+    if not 8 <= bins <= 256:
+        raise HTTPException(422, 'bins must be between 8 and 256')
+    if phase is not None and phase not in spatial.PHASES:
+        raise HTTPException(422, 'phase must be one of %s' % ', '.join(spatial.PHASES))
+    ensure_db()
+    with session_scope() as s:
+        m = _ready_match(s, match_id)
+        frames = _store_table(m, 'frames.parquet')
+        rounds = _store_table(m, 'rounds.parquet')
+        map_name = m.map_name
+    cells = spatial.match_heatmaps(frames, rounds, map_name, bins=bins)
+    for col, val in (('side', side), ('slot', slot), ('phase', phase)):
+        if val is not None:
+            cells = cells[cells[col] == val]
+    levels = sorted(int(v) for v in cells.level.unique()) or [0]
+    return {'map': map_name, 'bins': bins, 'frames': int(cells.frames.sum()),
+            'levels': {str(lv): spatial.to_grid(cells, bins, lv).astype(int).tolist() for lv in levels}}
+
+
+@router.get('/scouting')
+def scouting_report(team: str, map: str | None = None):
+    """Scouting report for a team across the stored matches it appears in."""
+    from tracecore.analytics import scouting
+    if not team.strip():
+        raise HTTPException(422, 'team is required')
+    rep = scouting.report(team, map_name=map)
+    if not rep['matches']:
+        raise HTTPException(404, 'no stored matches for this team')
+    return rep
+
+
 @router.get('/matches/{match_id}')
 def get_match(match_id: str):
     ensure_db()

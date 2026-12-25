@@ -101,3 +101,16 @@ def test_import_bundle_adds_once(tmp_path, monkeypatch):
     assert (tmp_path / 'matches' / 'ev__m1' / 'meta.json').exists()
     assert import_bundle(bundle, man, log=lambda *a: None) == []
     assert len(M.load(man)) == 1
+
+    # a refresh run (same demo, newer parser) replaces the stored copy; an older or equal one does not
+    (tmp_path / 'matches' / 'ev__m1' / 'stale.parquet').write_bytes(b'x')
+    newer = tmp_path / 'newer.zip'
+    with zipfile.ZipFile(newer, 'w') as zf:
+        zf.writestr('manifest.csv', pd.DataFrame([row]).to_csv(index=False))
+        zf.writestr('matches/ev__m1/meta.json', json.dumps({'match_id': 'ev__m1', 'parser_version': '2.1.0'}))
+        zf.writestr('matches/ev__m1/scoreboard.parquet', b'sb')
+    assert import_bundle(newer, man, log=lambda *a: None) == ['ev__m1']
+    d = tmp_path / 'matches' / 'ev__m1'
+    assert (d / 'scoreboard.parquet').exists() and not (d / 'stale.parquet').exists()
+    assert len(M.load(man)) == 1
+    assert import_bundle(newer, man, log=lambda *a: None) == []

@@ -1,6 +1,7 @@
 # traceplatform/ingest.py
 """Demo upload -> match. register_demo() stores the file and queues an `ingest_demo` job;
-the job parses, validates, computes visibility, uploads the match store and fills the database."""
+the job parses, validates, computes visibility and exact analytics, uploads the match store and fills
+the database."""
 import shutil
 import tempfile
 import time
@@ -99,6 +100,12 @@ def ingest_demo(job_id):
         visibility = 'ok'
     except Exception as e:  # noqa: BLE001
         visibility = 'failed: %s' % e
+    analytics_status = 'ok'
+    try:  # exact analytics (tracecore.analytics) are written into the store's analytics/ folder
+        from tracecore import analytics
+        analytics.run(store_id)
+    except Exception as e:  # noqa: BLE001
+        analytics_status = 'failed: %s' % e
     keys = upload_dir(storage, out_dir, match_prefix(store_id))
     if not settings.keep_local_store:
         shutil.rmtree(out_dir, ignore_errors=True)
@@ -136,5 +143,6 @@ def ingest_demo(job_id):
                 t_equip_value=float(r.t_equip_value), ct_equip_value=float(r.ct_equip_value)))
         m.status = 'ready'
     return {'match_id': store_id, 'rounds': int(meta['n_rounds']), 'files': len(keys), 'visibility': visibility,
+            'analytics': analytics_status,
             'warnings': report['warnings'], 'seconds': round(time.time() - t0, 1)}
 

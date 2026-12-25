@@ -75,5 +75,20 @@ def test_real_demo_ingest_end_to_end():
         assert {m.score0, m.score1} == {4, 13}
         keys = get_storage().list(m.store_prefix)
     names = {k.rsplit('/', 1)[-1] for k in keys}
-    assert {'meta.json', 'frames.parquet', 'rounds.parquet', 'visibility.parquet'} <= names
+    assert {'meta.json', 'frames.parquet', 'rounds.parquet', 'visibility.parquet', 'scoreboard.parquet',
+            'players.parquet', 'player_rounds.parquet', 'teams.parquet'} <= names
     assert register_demo(SMALL_DEMO)['deduplicated']
+
+    # the stats and heatmap endpoints read the store back from object storage (no local copy kept)
+    from fastapi.testclient import TestClient
+    import main
+    c = TestClient(main.app)
+    st = c.get('/api/v1/matches/%s/stats' % r['match_id'])
+    assert st.status_code == 200, st.text
+    body = st.json()
+    assert len(body['players']) == 10 and len(body['rounds']) == 17 and len(body['teams_stats']) == 2
+    assert sum(p['kills'] for p in body['players']) > 0
+    assert all(p['damage_game'] is not None for p in body['players'])  # the game's own figures ride along
+    hm = c.get('/api/v1/matches/%s/heatmap?side=1&phase=early&bins=32' % r['match_id'])
+    assert hm.status_code == 200 and hm.json()['frames'] > 0 and len(hm.json()['levels']['0']) == 32
+    assert c.get('/api/v1/matches/%s/heatmap?phase=nope' % r['match_id']).status_code == 422
