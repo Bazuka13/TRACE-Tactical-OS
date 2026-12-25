@@ -4,8 +4,8 @@
 Two backends:
   learned  (preferred) nearest-neighbour vote over where players actually stood in parsed demos
            and the place name the game recorded for them. Built per map with build_index();
-           stored at data/maps/<map>_places.parquet. 92% agreement with the game on held-out
-           matches (P1b, logbook entry 009).
+           stored at data/maps/<map>_places.parquet. 92-99% agreement with the game on held-out
+           matches across 9 maps (logbook entries 009 and 015).
   volumes  (fallback) the game's place volumes from the asset release; 79% agreement because the
            assets come from a newer patch and 12% of positions fall between volumes.
 """

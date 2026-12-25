@@ -35,6 +35,7 @@ It lets us compare what we first thought against where we are now.
 | 012 | 2026-12-20 | P1c | STAGE-END | Postgres + S3 + Redis jobs; upload -> worker -> ready, verified in containers |
 | 013 | 2026-12-20 | P1d | STAGE-START | Corpus growth: Kaggle builder over the gated HF cs2dem dataset |
 | 014 | 2026-12-20 | P1d | PROGRESS | Corpus tooling + Kaggle notebook done and tested; waiting on account setup |
+| 015 | 2026-12-25 | P1d | STAGE-END | First Kaggle run: 102 new pro maps, 0 failed; corpus 119 maps over 10 maps; callouts 92–99% |
 
 ---
 
@@ -887,3 +888,87 @@ Docker Desktop is installed: engine 29.10.2, Compose v5.8.1, Linux/amd64 contain
 5. Kaggle API key at `%USERPROFILE%\.kaggle\kaggle.json`
 
 After that, the notebook is pushed and run via the Kaggle CLI from this machine, and its output imported.
+
+---
+
+## Entry 015 — P1d complete: first Kaggle corpus run
+
+**Date:** 2026-12-25  **Type:** STAGE-END  **Phase:** P1d  **Branch:** `phase1-data-foundation`
+
+### 15.1 Account setup (done)
+- Hugging Face access to `PriceWang/cs2dem` approved; read token stored only as the Kaggle Secret `HF_TOKEN`.
+- Kaggle: phone verified, notebook `trace-corpus-builder` (private).
+- **Kaggle API changed:** it now issues an API *token* instead of a `kaggle.json` download. The CLI
+  (kaggle 2.2.5) reads it from `%USERPROFILE%\.kaggle\access_token`. This replaces step 5 of Entry 014.
+
+### 15.2 Issues on the way
+1. **Secrets are not given to runs started from the CLI.** `kaggle kernels push` runs failed at
+   `get_secret('HF_TOKEN')` with HTTP 400, even with the secret attached. Runs started from the website
+   (*Save Version → Save & Run All*) do get it. **Workflow:** the notebook version is pushed from this
+   machine; each batch is started with one click on the website; results are downloaded and imported from here.
+2. **Kaggle's `7z` has no RAR codec** ("Unsupported Method"), and extraction stopped at the first tool.
+   Fixed in `d502228`: extraction now tries `unrar` → `7z`/`7zz` → `bsdtar` in turn, removing a failed
+   attempt's partial output (and nothing else); the notebook also installs `unrar` (present on Kaggle).
+3. Kaggle usernames are kept out of the repo: the notebook is pushed from a temporary copy with the
+   username filled in; `notebooks/kernel-metadata.json` keeps the `KAGGLE_USERNAME` placeholder.
+
+### 15.3 Run result (notebook version 6, CPU, internet on)
+- **40 series → 103 maps, 103 valid, 0 failed, 0 duplicates**, in **1 h 42 min** (budget 10.5 h).
+  Downloads ran at about 200–400 MB/s (a 1.3 GB bo5 archive in 3–4 s); each map took **23–124 s**
+  (parse + validation + 3D visibility); most of the time is parsing.
+- Output zip: **564 MB** for 103 maps (about 5.5 MB per map, pro matches run longer than the old local ones).
+- Events: 40 different events, 2024–2026 (ESL Pro League S19–S24, IEM Cologne/Chengdu/Melbourne/Rio/Kraków,
+  BLAST Bounty/Open/World Final, PGL Major Singapore 2026, PGL Astana, Esports World Cup 2025/2026, …).
+- Two maps came as two demo files each (`…-p1`/`…-p2`, a restarted server); they are stored as separate matches.
+
+### 15.4 Imported corpus (local)
+- `python -m tracecore.corpus import` added **102** matches; the 103rd is the same demo (SHA-256) as local
+  `Match02_legacy-vs-parivision-m2-mirage` (Thunderpick World Championship 2026), so dedupe worked across sources.
+- **Corpus now: 119 unique usable maps, 2,530 rounds, 638 MB of stores** (manifest has 123 rows: 4 duplicates).
+
+| Map | Matches |
+|---|---|
+| Mirage | 41 |
+| Dust2 | 17 |
+| Ancient | 14 |
+| Inferno | 14 |
+| Anubis | 11 |
+| Nuke | 10 |
+| Overpass | 6 |
+| Vertigo | 3 |
+| Cache | 2 |
+| Train | 1 |
+
+- **Event year:** 2024: 17, 2025: 26, 2026: 38. 21 pro maps have no year because their event names carry
+  none (ESL Pro League seasons, Fissure Playground); together with the 17 local maps that makes 38 unknown.
+  For P4's time-based splits, a match date should come from the demo itself or the patch version.
+
+### 15.5 Learned callouts for every map
+- `python -m tracecore.corpus places` rebuilt `data/maps/<map>_places.parquet` for all 10 maps (21k–88k reference points each; 13 MB in total, tracked in git).
+- **Held-out check** (build on about 75% of matches, test 60k positions from the rest):
+
+| Map | Train / test matches | Agreement with the game |
+|---|---|---|
+| Dust2 | 13 / 4 | 98.7% |
+| Cache | 1 / 1 | 98.0% |
+| Inferno | 11 / 3 | 97.5% |
+| Anubis | 9 / 2 | 97.3% |
+| Nuke | 8 / 2 | 96.9% |
+| Ancient | 11 / 3 | 96.0% |
+| Overpass | 5 / 1 | 94.7% |
+| Vertigo | 2 / 1 | 93.9% |
+| Mirage | 31 / 10 | 92.4% |
+| Train | 1 / 0 | not testable |
+
+  Compared with the 79% of the asset place volumes (Entry 009), every map is now well above it.
+- Tests: **183 passed** (the suite grew because some tests run once per stored match; 1 new extraction test).
+
+### 15.6 Open items carried forward
+- Grow the corpus in more batches (one click each; resume via the previous run's `manifest.csv`),
+  especially Vertigo, Train and Overpass, which are thin.
+- Match date for matches whose event name has no year.
+- Licence of `PriceWang/cs2dem` is unknown: legal check before any commercial use (Entry 013).
+- Store size grows about 5.5 MB per map: fine locally; object storage (P1c) takes over in production.
+
+### 15.7 Phase 1 status
+P1a–P1d are complete. **Phase 1 (data foundation) is done**; next is P2 (exact match analytics).
