@@ -19,15 +19,50 @@ players** (personal improvement).
 
 ```
 packages/tracecore/   Python library: demo parsing, spatial features, labels, model loading + explanations
-services/api/         FastAPI server: REST + WebSocket replay, demo processing, video/CV, GSI
+services/api/         FastAPI server: REST + WebSocket replay, platform API v1, video/CV, GSI
+services/worker/      background worker (arq on Redis): demo ingest jobs
+packages/traceplatform/ config, database models + migrations, object storage, job queue
 ml/                   Training scripts for the current baseline models
 apps/web/             React + Vite web app
-infra/                Dockerfile, docker-compose (prod + dev), Caddy reverse proxy
+infra/                Dockerfile, docker-compose (full stack + backing services), Caddy reverse proxy
 tests/                pytest suite
 data/                 maps + splits are tracked; demos, ticks, features, labels, videos are local only
 models/               current baseline models (CatBoost threat, LightGBM win probability)
 docs/                 plan and logbook
 ```
+
+## Match store (parser v2)
+
+`python -m tracecore.parse` writes one folder per match to `data/matches/<match_id>/`:
+
+| File | Contents |
+|---|---|
+| `meta.json` | map, teams, final score, parser version, source file hash |
+| `validation.json` | data-quality errors, warnings and stats |
+| `rounds.parquet` | start/end, winner, end reason, bomb plant site, score, side per team, equipment value |
+| `frames.parquet` | every 6th tick (10.67 Hz), 10 players: world position, angles, HP, armor, kit, money, equipment, weapon, inventory, callout place, flash, game spotting mask |
+| `roster.parquet` | slot, Steam ID, name, team |
+| `kills`, `damage`, `shots` | combat events with positions and modifiers (headshot, wallbang, through smoke, …) |
+| `grenades`, `throws`, `utility`, `flashes` | grenade detonations, smoke/molotov areas with real durations, blinds |
+| `bomb`, `purchases` | plant/defuse/explode/pickup/drop; every purchase with cost |
+
+## Map geometry
+
+```bash
+python -m tracecore.geometry fetch        # map assets (collision meshes, radars, navs, callouts) -> data/awpy/
+python -m tracecore.geometry visibility   # data/matches/<id>/visibility.parquet
+python -m tracecore.geometry places       # learned callout index -> data/maps/<map>_places.parquet
+python -m tracecore.geometry evaluate     # line of sight vs the game's own spotting -> data/reports/
+```
+
+- **Maps:** 18 maps with radar transforms (incl. lower levels on Nuke/Vertigo), from a pinned
+  asset release (`tracecore.geometry.assets.ASSET_VERSION`).
+- **Visibility:** 3D line of sight from each player's eye to every other player's head/chest
+  against the map's collision mesh, with smokes, a 45° view cone and flash blindness.
+  It agrees with the game's own spotting at F1 0.535 vs 0.010 for the old 2D wall model.
+  `visibility.parquet` holds per player-frame bitmasks: `los_mask`, `sees_mask`, `spotted_by`.
+- **Callouts:** `tracecore.geometry.callouts.places(map, xs, ys, zs)` names any position
+  (92.7% agreement with the game on held-out matches).
 
 ## How it works
 
@@ -59,7 +94,8 @@ pip install -r requirements.txt          # installs tracecore in editable mode +
 Put `.dem` files in `data/demos/`, then build the data and models:
 
 ```bash
-python -m tracecore.ingest               # demos -> data/ticks
+python -m tracecore.parse --legacy       # demos -> data/matches/<id>/ (v2 store + validation)
+                                         #   and data/ticks (format used by the models below)
 python -m tracecore.features             # ticks -> data/features
 python -m tracecore.labels               # features -> data/labels (ambush labels)
 python ml/train_ambush.py final T4       # threat model -> models/
@@ -82,14 +118,44 @@ cd apps/web && npm install && npm run dev  # http://localhost:5173
 | `MAX_CLIENTS` | `5` | Concurrent replay WebSocket streams |
 | `MAX_UPLOAD_MB` | `2048` | Maximum video upload size |
 
+## Platform services (database, storage, jobs)
+
+Uploading a demo stores it (deduplicated by SHA-256), queues a background job, and the worker
+parses it, validates it, computes 3D visibility, uploads the match store to object storage and
+writes the match, players and round summaries to the database.
+
+| Piece | Development (Docker) | Without Docker (fallback) |
+|---|---|---|
+| Database | Postgres 17 on `127.0.0.1:55432` | SQLite `data/trace.db` |
+| Job queue | Redis 7 on `127.0.0.1:6379` + `services/worker` | jobs run inline |
+| Object storage | SeaweedFS (S3 API) on `127.0.0.1:8333` | `data/storage/` |
+
+```bash
+cp .env.example .env                       # then set real passwords
+docker compose -f infra/docker-compose.services.yml --env-file .env up -d
+python -m traceplatform migrate            # create/upgrade the schema
+python services/worker/main.py             # background worker (separate terminal)
+python -m traceplatform ingest data/demos/some_match.dem
+python -m traceplatform matches            # list matches and status
+```
+
+API (no accounts yet; everything belongs to a default dev organisation):
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/v1/demos` | upload a `.dem` as the raw body (`X-Filename` header) -> `match_id`, `job_id` |
+| `GET` | `/api/v1/jobs/{id}` | job status, result, error |
+| `GET` | `/api/v1/matches` | list matches |
+| `GET` | `/api/v1/matches/{id}` | match detail: teams, score, players, round results, validation |
+
 ## Deployment (single server)
 
 ```bash
 cd apps/web && npm ci && npm run build && cd ../..
-docker compose -f infra/docker-compose.yml up -d --build
+docker compose -f infra/docker-compose.yml --env-file .env up -d --build
 ```
-Caddy serves the web app on port 80 and proxies `/api`, `/ws`, `/matches`, `/videos`
-and `/health` to the API. `data/` and `models/` are mounted from the host.
+Runs Caddy (web app + reverse proxy on port 80, or `HTTP_PORT`), the API, the worker, Postgres,
+Redis and S3 storage. `data/` and `models/` are mounted from the host.
 
 ## License
 MIT

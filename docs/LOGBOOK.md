@@ -26,6 +26,16 @@ It lets us compare what we first thought against where we are now.
 | 003 | 2026-12-19 | P0 | STAGE-START | Phase 0: clean up, rebrand, restructure |
 | 004 | 2026-12-19 | P0 | STAGE-END | Phase 0 done: TRACE-only monorepo, fixes, CI |
 | 005 | 2026-12-20 | P0 | ISSUE | Pushed Phase 0 (PR #1); GitHub CI blocked by account billing lock; paused |
+| 006 | 2026-12-20 | P1 | STAGE-START | Phase 1: data foundation (sub-stages P1a–P1d) |
+| 007 | 2026-12-20 | P1a | STAGE-END | Parser v2 + match store + validation + legacy adapter done |
+| 008 | 2026-12-20 | P1b | STAGE-START | 3D visibility, all maps, callouts; LOS checked against game spotting |
+| 009 | 2026-12-20 | P1b | STAGE-END | 3D visibility (F1 0.535 vs 0.010 old), 18 maps, learned callouts 92.7% |
+| 010 | 2026-12-20 | — | CHANGE | Commit history rewritten: single author identity, co-author trailers removed |
+| 011 | 2026-12-20 | P1c | STAGE-START | Database, object storage and background jobs |
+| 012 | 2026-12-20 | P1c | STAGE-END | Postgres + S3 + Redis jobs; upload -> worker -> ready, verified in containers |
+| 013 | 2026-12-20 | P1d | STAGE-START | Corpus growth: Kaggle builder over the gated HF cs2dem dataset |
+| 014 | 2026-12-20 | P1d | PROGRESS | Corpus tooling + Kaggle notebook done and tested; waiting on account setup |
+| 015 | 2026-12-25 | P1d | STAGE-END | First Kaggle run: 102 new pro maps, 0 failed; corpus 119 maps over 10 maps; callouts 92–99% |
 
 ---
 
@@ -394,3 +404,571 @@ The CI Python job passed in a fresh clone of `phase0-cleanup` with a new Python
 
 The web job (`npm run build`) was already verified locally in Entry 004. Phase 0
 is verified; only GitHub's own CI run is still pending on the billing lock.
+
+---
+
+## Entry 006 — Phase 1 start: data foundation
+
+**Date:** 2026-12-20  **Type:** STAGE-START  **Phase:** P1  **Base:** `master` @ `3833437` (PR #1 merged)  **Branch:** `phase1-data-foundation`
+
+### 6.1 What we found in the demo files (exploration with demoparser2 0.42)
+Probing Match01 showed much more usable data than the current pipeline keeps.
+- **Events available:**
+  - kills: weapon, headshot, wallbang, through smoke, flash-assisted, no-scope, attacker in air or blind, distance
+  - damage, every shot fired, grenade throws
+  - smoke detonate **and expire** (real duration instead of a fixed 18 s)
+  - molotov burn start/expire
+  - flash and HE detonation positions
+  - bomb plant (with site), explode, pickup and drop
+  - **every purchase** with cost
+  - round end **reason**
+- **Per-tick properties available:**
+  - Z height and pitch
+  - helmet, defuse kit
+  - current and round-start equipment value
+  - flash duration (there is no `player_blind` event)
+  - scoped, ducking, walking
+  - full inventory
+  - team clan name, player name
+  - **callout name** (`last_place_name`, e.g. "BombsiteA", "House")
+  - bomb zone, defusing
+  - scoreboard totals
+- **The game's own visibility signal:** `approximate_spotted_by` / `spotted` list,
+  for every player, which enemies currently spot them. It's sparse (about 1% of
+  player-frames), but it's ground truth we can use to **check our line-of-sight
+  model** and as a training signal.
+- Not available: player velocity props (they come back empty), so velocity stays derived from positions.
+
+### 6.2 Sub-stages
+| Sub-stage | Scope | Depends on |
+|---|---|---|
+| **P1a** (now) | **Parser v2:** a per-match store `data/matches/<match_id>/` with `meta.json`, roster, rounds (winner, reason, plant/defuse/explode, score, equipment), rich frames, kills, damage, shots, grenades, smoke/molotov areas with real durations, flashes, bomb events, purchases, spotting. Plus a validation report per match, a **legacy adapter** that rebuilds the current `data/ticks` format so the existing features and models keep working, a CLI, and tests. | — |
+| P1b | 3D visibility from map geometry, all active-duty maps (radar images + metadata), callout areas; check LOS against the game's spotting signal | P1a; network download of map geometry |
+| P1c | Storage and jobs: DB schema (SQLAlchemy, SQLite for dev / Postgres for prod), storage abstraction (local / S3), background job runner for uploads | P1a; Docker/Postgres/Redis available, or dev fallbacks |
+| P1d | Corpus growth: a dataset manifest and batch ingest for hundreds of demos | P1a; a **demo source you choose** |
+
+### 6.3 Design decisions
+- The v2 store is **additive**: the existing `data/ticks`, `data/features` and the
+  models keep working unchanged through the legacy adapter. That adapter is
+  regression-checked against the current tick files.
+- The frame rate stays at 10.67 Hz (every 6th tick) for frames, while events keep
+  full 64-tick precision, as planned in §4.2.
+- Coordinates are stored in **world units** (X, Y, Z) in v2. Radar-normalised
+  coordinates are derived on demand, so multi-map and 3D work isn't locked to 2D.
+- Every match gets a `parser_version`, so stores can be rebuilt when the parser changes.
+
+### 6.4 P1a exit criteria
+- All 18 local demos parse into v2 stores.
+- Validation reports have no errors.
+- The legacy adapter reproduces the existing tick files for the checked matches.
+- Tests pass.
+
+---
+
+## Entry 007 — P1a complete: parser v2, match store, validation, legacy adapter
+
+**Date:** 2026-12-20  **Type:** STAGE-END  **Phase:** P1a  **Branch:** `phase1-data-foundation`
+
+### 7.1 What was built
+New subpackage `tracecore.parse`:
+- `demo.py`: `parse_demo(path)` → `MatchData` with 12 tables:
+  - rounds, frames, roster
+  - kills, damage, shots
+  - grenades, throws, utility, flashes
+  - bomb, purchases
+- `store.py`: writes and reads `data/matches/<match_id>/` (`meta.json`, `<table>.parquet`, `validation.json`).
+- `validate.py`: per-match errors, warnings and stats. Checks:
+  - every frame has 10 players and frame ticks are evenly spaced
+  - positions and angles are finite, HP and armor in range, positions inside the radar
+  - round sequence, team/side mapping and final score
+  - kill ↔ frame agreement and utility end detection
+- `legacy.py`: rebuilds the original `data/ticks` + aux files from the store, so features, labels, models and the replay server run unchanged.
+- CLI: `python -m tracecore.parse [demos] [--legacy] [--force]`. It skips matches already parsed with the current parser version.
+- Tests: `tests/test_parse.py` covers round windows, purchase lead time, exact Steam ID mapping, the spotting bitmask, every stored match being valid, and the legacy adapter reproducing the tick files.
+
+Every match `meta.json` carries: parser version `2.0.0`, the source file's SHA-256 (used for dedupe), real team names, final score, and parse time.
+
+### 7.2 Results on the 18 local demos
+- **18/18 parsed, 0 errors.** Total 903 s (28–83 s per demo). The store is 81 MB.
+- **Totals:**
+
+  | Item | Count |
+  |---|---|
+  | Rounds | 378 |
+  | Frames | 338,951 |
+  | Kills | 2,489 |
+  | Damage events | 9,763 |
+  | Shots | 52,986 |
+  | Grenade detonations | 7,839 |
+  | Blinds | 4,069 |
+  | Purchases | 25,322 |
+  | Smoke/molotov areas | 4,275 |
+- **Legacy adapter: 18/18 matches reproduce the original tick files exactly**
+  (within float rounding, max diff 1.5e-5 on yaw).
+- Kill ↔ frame agreement: 100% of checkable kills show the victim dead in the
+  next frame. 227 kills (9%) end a round before the next frame and aren't checkable.
+- Real smoke duration median is **22.06 s**; the old pipeline assumed 18 s.
+  Molotovs run 0.8–7 s (put out by smokes).
+- The game's spotting signal is present in 6.1% of player-frames on average.
+- Full test suite: **60 passed**.
+
+### 7.3 Data findings
+- **Duplicate demo:** `Match16_new_kappa-bar-vs-megoshort-m2-mirage.dem` is byte-identical
+  (same SHA-256) to `kappa-bar-vs-megoshort-m2-mirage.dem`. Neither is in
+  `splits.csv`, so the models weren't affected. P1d must dedupe by hash.
+- **Incomplete matches:**
+  - Match06 ends 12–6 and Match13 ends 9–12, so their demos stop before the final round.
+  - `regain-vs-wanted-goons` has only 15 rounds.
+  
+  They're flagged as warnings and remain usable.
+
+### 7.4 Bugs found and fixed during P1a
+1. Steam IDs in events were converted through float, which loses digits on 17-digit
+   IDs, so about 26% of damage events lost their attacker or victim. Fixed with
+   exact string mapping and a regression test.
+2. Gap filling filled *every* missing value: dead players inherited their last
+   weapon. It now fills only rebuilt rows and copies the previous real row as-is,
+   the same semantics as the original ingest.
+3. Smoke/molotov end matching picked up later events because the game reuses entity
+   IDs (one smoke "lasted" 1,153 s). Matching is now limited to 30 s for smokes and
+   12 s for molotovs, and capped at round end.
+
+### 7.5 Incident: local generated data deleted, then restored
+Phase 0 untracked `data/ticks`, `data/features` and `data/labels`. Pulling the
+merged `master` therefore deleted those files from disk (git removes files that a
+pulled commit stops tracking). Demos and videos were not affected (never tracked).
+All 64 tick, 32 feature and 14 label files were restored from commit `454ee0c` with
+`git restore --source=454ee0c --worktree`. They are still untracked/ignored.
+**Lesson:** before checking out or pulling a commit that untracks files, back them
+up or restore them right after.
+
+### 7.6 Next (remaining P1 sub-stages)
+- **P1b:** 3D visibility from map geometry + all active-duty maps; measure LOS against the game's spotting signal.
+- **P1c:** DB schema + storage abstraction + background jobs. Docker/Postgres/Redis
+  aren't installed locally, so dev fallbacks (SQLite, local disk, in-process jobs) are needed.
+- **P1d:** corpus growth. A demo source needs your decision.
+
+---
+
+## Entry 008 — P1b start: 3D visibility, all maps, callouts
+
+**Date:** 2026-12-20  **Type:** STAGE-START  **Phase:** P1b  **Branch:** `phase1-data-foundation`
+
+### 8.1 Decisions recorded before starting
+- **Phase-by-phase pace (your instruction):** P1b is done fully before P1c. P1c
+  (database/storage/jobs) waits for Docker Desktop, which you're installing; your PC
+  is AMD64. P1d (more matches) will use **Kaggle** notebooks: download → parse →
+  keep only the ~4.5 MB store → delete the demo.
+- **Geometry source: awpy 3.7.0** (MIT licence; deps `polars`, `typer`). It includes:
+  - a compiled, multi-threaded line-of-sight checker (`VisibilityChecker.is_visible_many`) over each map's real collision mesh
+  - versioned map assets from the `awpy-data` releases: collision meshes, nav meshes,
+    radar images, radar coordinate tables, callout volumes
+  
+  Assets are cached under `data/awpy/` (gitignored) via `AWPY_DATA_DIR`.
+
+### 8.2 Planned work
+1. **Map registry** (`tracecore.geometry.maps`): one place for every supported map's
+   radar transform (pos_x, pos_y, scale, lower-level split for 2-level maps), radar
+   image, and available assets. It replaces the hard-coded 7-map table, which is
+   kept as a fallback. The current Mirage values are checked against awpy's.
+2. **3D visibility engine** (`tracecore.geometry.visibility`): eye positions
+   (standing/crouching eye height), batch LOS between all player pairs per frame
+   against the collision mesh, plus smoke occlusion (3D spheres from the store's real
+   smoke durations) and an optional field-of-view test.
+3. **Measure against ground truth:** compare the new 3D LOS and the old 2D-walls LOS
+   with the game's own spotting signal (`spotted_by` in the store). Report
+   precision/recall, and pick the FOV/smoke settings that agree best.
+4. **Derived store table** `visibility.parquet` per match: for every player-frame, bitmasks of
+   - who they have a clear line to (3D + smokes)
+   - who is also inside their view cone
+   - who the game says spots them
+5. **Callouts:** map any position (grenade landing, kill spot) to a callout name;
+   check against the game's own `place` field.
+6. Tests, logbook results, commit and push.
+
+### 8.3 Exit criteria
+- Visibility computed for all 18 stored matches.
+- 3D LOS agrees with game spotting clearly better than 2D LOS (numbers reported here).
+- Every map awpy supports is registered.
+- Tests pass.
+
+---
+
+## Entry 009 — P1b complete: 3D visibility, all maps, callouts
+
+**Date:** 2026-12-20  **Type:** STAGE-END  **Phase:** P1b  **Branch:** `phase1-data-foundation`
+
+### 9.1 What was built
+New subpackage `tracecore.geometry`:
+- **`assets.py`:** pinned map asset release `2000955` (CS2 patch 1.42.0.2, Dec 16 2026),
+  cached in `data/awpy/` (132 MB: collision meshes, radar images, nav meshes, callout
+  volumes; the 157 MB movement pack is skipped). Includes a resumable, retrying
+  downloader (`prefetch`) that uses the OS certificate store (`truststore`).
+- **`maps.py`:** registry of **18 maps**:
+  - 11 de_ maps: ancient, ancient_night, anubis, cache, cbble, dust2, inferno, mirage, nuke, overpass, train, vertigo
+  - plus cs_office, cs_italy and arms-race maps
+
+  Each entry has its radar transform and lower-level split (Nuke below z = −495,
+  Vertigo below z = 11700). Mirage matches the old hard-coded values exactly.
+- **`visibility.py`:** directed 3D line of sight per frame, from each observer's eye
+  (64 u standing / 46 u crouching) to each target's head or chest, against the
+  collision mesh. Also smoke occlusion (an ellipsoid using the real smoke times from
+  the store), a view cone, and flash blindness.
+- **`evaluate.py`:** scores every method against the game's spotting signal.
+- **`callouts.py`:** place name for any position, by **learned** nearest-neighbour vote over
+  where players stood in parsed demos (index `data/maps/de_mirage_places.parquet`,
+  1.5 MB, tracked in git), with the asset place volumes as fallback.
+- **CLI:** `python -m tracecore.geometry fetch | visibility | places | evaluate`.
+- **New store file** `data/matches/<id>/visibility.parquet` per player-frame: `los_mask`,
+  `sees_mask`, `spotted_by` bitmasks. Written for all 18 matches.
+- **Tests:** ellipsoid/segment hits, view cone, bitmask round trip, Mirage transform,
+  the mesh blocking a line, and the learned callouts. Full suite: **66 passed**.
+
+### 9.2 Results
+**Line of sight vs the game's own spotting** (18 matches; living enemy pairs; truth = "observer spots target"):
+
+| Method | Precision | Recall | F1 |
+|---|---|---|---|
+| Old 2D hand-drawn walls + smoke (features.py) | 0.005 | 0.709 | **0.010** |
+| 3D collision mesh | 0.188 | 0.794 | 0.303 |
+| 3D + smoke | 0.326 | 0.768 | 0.458 |
+| 3D + smoke + 45° half-angle view cone | 0.373 | 0.753 | 0.499 |
+| **3D + smoke + 45° cone + not flash-blinded (default `sees_mask`)** | **0.416** | **0.749** | **0.535** |
+
+- The old 2D model claimed sight about 200× more often than the game.
+- Speed: 3D visibility for a full match (about 3.6M sight lines) takes **1–4 s** with the compiled, multi-threaded checker.
+
+**Tuning experiments** (4 matches):
+- Larger smoke ellipsoids (180–200 u radius) didn't help, so 144 u is kept.
+- A 0.5 s smoke bloom delay made no difference.
+- Excluding flash-blinded observers gave F1 +0.04, so it was adopted.
+- A 45° half-angle cone is best, which matches CS2's 90° horizontal FOV.
+
+**Ceiling of the ground truth:** the game's spotting signal lags and is "approximate".
+Allowing ±3 frames of timing raises precision from 0.31 to 0.50. Part of the remaining
+disagreement is noise in the signal itself, not error in our model.
+
+**Callouts:**
+
+| Method | Agreement with the game's recorded place (held-out Match01) |
+|---|---|
+| Asset place volumes | 79.4% (12.5% of positions fall between volumes) |
+| **Learned kNN (k = 15, height weighted ×2, 16 u voxels)** | **92.7%** |
+
+The remaining disagreement is mostly at area borders, because the game's `place` is "last known place".
+
+### 9.3 Known limits and notes
+- The assets are from a **newer game patch** (Dec 2026) than some demos (e.g. Match01:
+  patch 14129). Map changes between patches can cause LOS errors near altered geometry.
+  We'll check per-patch effects once the corpus grows (P1d).
+- Doors and other moving objects, glass, and bullet-penetrable walls aren't modelled (static mesh only).
+- The duplicate demo (Match16 = kappa-bar) is counted twice in the totals; the effect is negligible.
+- **The baseline models still use the old 2D line of sight**, because they were trained on it.
+  Switching features to `visibility.parquet` belongs to P4 (models v2), where models get retrained.
+- Learned callouts exist only for Mirage (the only map with parsed matches). Other maps
+  fall back to the asset volumes until P1d adds matches.
+- The network on this machine intermittently can't reach GitHub's asset host
+  (`release-assets.githubusercontent.com`); the retrying downloader handled it.
+
+### 9.4 Next
+P1c (database, storage, jobs) once Docker Desktop is installed, then P1d (Kaggle corpus).
+
+---
+
+## Entry 010 — Commit history cleanup
+
+**Date:** 2026-12-20  **Type:** CHANGE
+
+- **Your decision:** every commit, past and future, is authored and committed only as
+  **Bazuka13 <vasu6355380@gmail.com>**, with no co-author or tool-attribution trailers.
+- History was rewritten with `git filter-repo` on all branches (`master`,
+  `phase0-cleanup`, `phase1-data-foundation`), then force-pushed:
+  - **Authors:** three identities were merged into one. Before: `vasu63553802@gmail.com`,
+    the malformed `vasu63553802gmail.com`, and the GitHub merge identity.
+  - **Messages:** co-author and "generated with" trailers removed.
+  - **File contents:** the plan's LLM row now reads "A hosted LLM (provider chosen
+    later)", and a local tool folder moved from `.gitignore` to `.git/info/exclude`.
+- The PR #1 description was edited to match.
+- **Commit IDs changed.** `master` is now `7cd56a7` (was `3833437`), and the Phase 1b
+  commit is `4272ca9` (was `2280a8a`). Earlier entries that quote commit IDs refer to the old IDs.
+- **Backup of the pre-rewrite repo:** `C:\Projects\TRACE\_backup_before_history_rewrite.bundle` (local only).
+- **Limit:** GitHub permanently keeps PR #1's original commits under its pull-request
+  ref; only GitHub Support can purge those. The branches, `master` and the contributor
+  list no longer show them (verified via the GitHub API: 17/17 commits on `master` are
+  clean; contributors: Bazuka13 only).
+
+---
+
+## Entry 011 — P1c start: database, object storage, background jobs
+
+**Date:** 2026-12-20  **Type:** STAGE-START  **Phase:** P1c  **Branch:** `phase1-data-foundation`
+
+### 11.1 Environment
+Docker Desktop is installed: engine 29.10.2, Compose v5.8.1, Linux/amd64 containers,
+18 CPUs and 8 GB RAM available to containers.
+
+### 11.2 Design
+- **New package `packages/traceplatform`** (shared by the API and the worker; `tracecore` stays free of web/DB code):
+  - `config.py`: settings from environment variables (`DATABASE_URL`, `REDIS_URL`, `STORAGE_*`).
+  - `db.py` + `models.py`: SQLAlchemy 2.0. Tables:
+    - organizations, users, memberships (roles: owner/analyst/player/broadcaster)
+    - demo_files (deduplicated by SHA-256 per organization)
+    - matches (status pending → processing → ready/failed, teams, score, map, parser version, validation)
+    - players, match_players, match_rounds (summaries for cross-match scouting queries)
+    - jobs (queued/running/succeeded/failed, attempts, error, timings)
+  - `migrations/`: Alembic.
+  - `storage.py`: one interface, two backends: local disk (dev/tests) and
+    S3-compatible (MinIO locally, any S3/R2 in production). Keys:
+    `demos/<org>/<sha256>.dem`, `matches/<match_id>/<table>.parquet`.
+  - `jobs.py`: background job queue on Redis using **arq** (asyncio; works on Windows
+    and Linux). When no Redis is configured it runs jobs **inline**, so tests and CI need no services.
+- **New `services/worker`:** the `ingest_demo` job does: fetch demo from storage → parse (parser v2) →
+  validate → 3D visibility → upload the store files → write match, players and rounds to the DB → mark ready/failed.
+- **API:** minimal v1 endpoints for the upload flow: create upload, upload the demo,
+  start processing, job status, list matches. **No login yet:** auth and organisation
+  access control come in P3, and until then everything belongs to a default dev organisation.
+- **Dev stack** (`infra/docker-compose.services.yml`): Postgres 17, Redis 7, MinIO,
+  with health checks and named volumes. Credentials go in a local `.env` (never committed); `.env.example` documents them.
+- **Fallbacks** keep everything runnable without Docker: SQLite at `data/trace.db`,
+  local storage at `data/storage/`, inline jobs.
+
+### 11.3 Exit criteria
+- Migrations create the schema on both Postgres and SQLite.
+- One demo goes through upload → queued job → worker → match `ready`, with the
+  store in MinIO and summaries in Postgres, all on the Docker services.
+- Re-uploading the same file is deduplicated.
+- Tests pass without Docker (SQLite + local storage + inline jobs).
+
+---
+
+## Entry 012 — P1c complete: database, object storage, background jobs
+
+**Date:** 2026-12-20  **Type:** STAGE-END  **Phase:** P1c  **Branch:** `phase1-data-foundation`
+
+### 12.1 What was built
+- **`packages/traceplatform`** (new installable package):
+  - `config.py`: environment settings + repo-root `.env`, with fallbacks (SQLite / local disk / inline jobs).
+  - `db.py`, `models.py`: SQLAlchemy 2.1, **9 tables**: organizations, users, memberships,
+    demo_files (unique per org + SHA-256), matches, players (global, by Steam ID), match_players,
+    match_rounds, jobs.
+  - `migrate.py` + `migrations/`: Alembic; initial revision `0001_initial_schema`. Batch mode, so SQLite works too.
+  - `storage.py`: `LocalStorage` (path-escape protected) and `S3Storage` (boto3, path-style, auto-creates the bucket).
+  - `jobs.py`: job rows + arq queue; inline mode without Redis; failures are recorded on the job and its match.
+  - `ingest.py`: `register_demo` (stores the file, dedupes, re-queues failed matches) and
+    the `ingest_demo` job (parse → validate → 3D visibility → upload store → DB rows → `ready`).
+  - CLI: `python -m traceplatform migrate | ingest FILES | matches | jobs`.
+- **`services/worker/main.py`:** arq worker. CPU work runs in a thread, at most 2 jobs at a time, 30 min timeout; it migrates on start.
+- **API v1** (`services/api/v1.py`):
+  - `POST /api/v1/demos`: streamed upload with size limit and CS2 demo magic-byte check
+  - `GET /api/v1/jobs/{id}`, `GET /api/v1/matches`, `GET /api/v1/matches/{id}`
+- **Infra:**
+  - `infra/docker-compose.services.yml`: Postgres 17, Redis 7, SeaweedFS (S3), with health checks and volumes.
+  - `infra/docker-compose.yml` now runs the **full stack** (includes the services, plus API, worker and Caddy) under project name `trace`.
+  - `infra/docker-compose.dev.yml` was removed, replaced by services compose + local API/worker.
+  - Docker image `trace-app` (2.0 GB) is shared by the API and the worker.
+  - `.env.example` documents all settings; the real `.env` has generated passwords and is gitignored.
+- **Tests:** `tests/conftest.py` isolates every test run (temp SQLite, temp local storage,
+  inline jobs; the developer `.env` is never read). New `tests/test_platform.py` covers
+  settings isolation, storage, a broken demo failing cleanly and being retried, API
+  upload validation, and a real demo end to end. **73 passed.**
+
+### 12.2 Verification
+1. **Host processes + Docker services:** CLI ingest of Match14 → Redis → worker → `ready`
+   in 39 s. Postgres had 10 players and 17 rounds; S3 had 15 store files + the demo.
+   Re-ingest was deduplicated.
+2. **HTTP upload** via `POST /api/v1/demos`: Match03 → `ready` in 29 s. Non-demo files were rejected with 415.
+3. **Fully containerised** (Caddy :8080 → API → Redis → container worker → Postgres/S3):
+   - `/health` returns 200 and the web app 200
+   - Match04 uploaded through Caddy was processed by the container worker in **22 s**
+   - Memory: API 284 MB, worker 484 MB, Postgres 48 MB, Redis 14 MB, Caddy 14 MB, **SeaweedFS 1.5 GB**
+
+**This is the first time the Docker/Caddy deployment has been verified;** Entry 004 had left it untested.
+
+### 12.3 Deviations and issues
+- **MinIO → SeaweedFS:** the `minio/minio` image is no longer published (Docker Hub
+  and quay.io), so SeaweedFS (Apache-2.0) provides the S3 API. TRACE code is plain S3, so
+  AWS S3 or Cloudflare R2 work unchanged in production.
+- **Postgres port 55432:** this PC already runs a local PostgreSQL on 5432, which was left untouched.
+- **Compose project name:** an included file loses its own `name:`; fixed by naming the full-stack project `trace`.
+- **SeaweedFS memory (1.5 GB):** to tune later (volume preallocation / `-volume.max`)
+  or replace with managed S3 in production.
+- **No accounts yet:** everything belongs to the default `dev` organisation; auth arrives in P3.
+- Platform-ingested matches use their database UUID as the store id; the store is cached
+  locally in `data/matches/<uuid>/` (`KEEP_LOCAL_STORE`). The 3 test uploads (Match14, Match03,
+  Match04) therefore exist twice locally: by file name from P1a and by UUID.
+
+### 12.4 Next
+**P1d:** grow the corpus with Kaggle notebooks (download → parse → keep the store → delete the demo).
+
+---
+
+## Entry 013 — P1d start: corpus growth (Kaggle)
+
+**Date:** 2026-12-20  **Type:** STAGE-START  **Phase:** P1d  **Branch:** `phase1-data-foundation`
+
+### 13.1 Source investigation
+- `KEDevO/CounterQuant-CS2-Demos` (suggested earlier) **no longer exists**: the
+  author's only remaining dataset is unrelated. That search result was stale.
+- **Chosen source: Hugging Face `PriceWang/cs2dem`** ("CS2 Tournament Demo Dataset"):
+  - 1,678 `.rar` archives, one per series (bo1/bo3/bo5), grouped by event folder
+    (e.g. `betboom-dacha-belgrade-2024/...`)
+  - covers S-tier tournaments (per Liquipedia), sourced from HLTV.org; over 1 TB in total
+  - last updated 2026-12-15; about 10k downloads
+  - **Gated, manual approval:** you must request access with your Hugging Face account.
+  - **Licence: unknown.** The demos are HLTV/Valve GOTV recordings. Using them to build an
+    internal training corpus is the norm in CS analytics research, but **commercial use of
+    models trained on them needs a legal check** before launch. Recorded as an open risk.
+
+### 13.2 Design
+- **New `tracecore.corpus` package:**
+  - Sources: Hugging Face dataset (via `huggingface_hub`, resumable, token from `HF_TOKEN`) or a local folder.
+  - Archive extraction: `.rar`/`.zip`/`.7z`/`.gz`/`.bz2`, using whichever tool exists (`7z`, `unrar`, `bsdtar`/Windows `tar`, Python for zip/gz/bz2).
+  - Builder: archive → demos → for each demo: SHA-256 dedupe → parse → validate → 3D visibility → store →
+    manifest row → **delete the demo**. It has a time budget so a Kaggle session stops cleanly and can resume on the next run.
+  - **Corpus manifest** (`manifest.csv`), one row per map, with source, event, series,
+    map, teams, score, rounds, game patch, parser version, validation, store size and SHA-256.
+    P4 will use event/date for leak-free and time-based splits.
+  - **Import:** an output zip from Kaggle → `data/matches/` + merged manifest (deduped by SHA-256) → learned callout indexes rebuilt per map.
+- **Kaggle notebook** (`notebooks/kaggle_corpus_builder.ipynb`): installs TRACE from GitHub,
+  fetches map assets, reads `HF_TOKEN` from Kaggle Secrets, builds N series with a time budget,
+  and zips the stores (about 5 MB per map) for download.
+- **Target:** about 100 maps first, spread across the map pool (pro series naturally cover all maps).
+
+### 13.3 Your one-time setup (can't be automated)
+1. Request access on https://huggingface.co/datasets/PriceWang/cs2dem and wait for approval.
+2. Create a Hugging Face **read** token.
+3. Kaggle account with **phone verification** (needed for notebook internet access). Add
+   the token as a Kaggle Secret named `HF_TOKEN`.
+
+### 13.4 Exit criteria
+- The builder and import are tested locally on real demos, including archive extraction and
+  dedupe against the 18 existing matches.
+- The notebook is ready to run on Kaggle.
+- The corpus manifest includes the existing 18 local matches.
+
+---
+
+## Entry 014 — P1d progress: corpus tooling and Kaggle notebook ready
+
+**Date:** 2026-12-20  **Type:** PROGRESS  **Phase:** P1d
+
+### 14.1 Built
+- **`tracecore.corpus`:**
+  - `extract.py`: .rar/.7z via `7z`/`unrar`/`bsdtar` (Windows `tar.exe` is bsdtar); .zip/.gz/.bz2 in Python; rejects unsafe archive paths.
+  - `sources.py`: Hugging Face dataset items (resumable `hf_hub_download`, `HF_TOKEN`) and local
+    folders; `spread()` orders series round-robin across events for diversity.
+  - `build.py`: builder with SHA-256 dedupe, per-demo failure isolation, a time budget, resume
+    via the manifest, and demo deletion. Also `package()` (zip of valid stores + manifest),
+    `import_bundle()` (dedupe on import), and `rebuild_from_stores()`.
+  - `manifest.py`: one row per map (23 columns: source, event, year, series, map, teams, score,
+    rounds, patch, parser version, validity, warnings, error, duplicate_of, store size).
+  - CLI: `python -m tracecore.corpus list | build | package | import | index | stats | places`.
+- **`notebooks/kaggle_corpus_builder.ipynb`** (8 cells): installs TRACE from GitHub plus
+  `libarchive-tools`, reads `HF_TOKEN` from Kaggle Secrets, fetches meshes, takes `N_SERIES`
+  archives spread across events, builds with a 10.5 h budget, and writes `trace_corpus_<stamp>.zip`
+  + `manifest.csv` to the Output tab (resumable). `notebooks/kernel-metadata.json` is for pushing via the Kaggle CLI.
+- New optional extra `tracecore[corpus]` (`huggingface_hub`). The Kaggle CLI is installed locally.
+
+### 14.2 Tested
+- **Builder on local archives:**
+  - a 7z unpacked via bsdtar and a zip, each parsed with 3D visibility (12–14 s per map)
+  - a duplicate demo was detected by SHA-256 and skipped; source files were left untouched
+- **Package → import:** 2 maps = 6.4 MB (about 3.2 MB per map). Import into an empty home adds
+  both; importing again adds 0; importing into the real data dedupes both against the
+  existing stores.
+- **Manifest of local data:** 21 stores = **17 unique usable Mirage maps** + 4 duplicates
+  (Match16 and the 3 platform test uploads).
+- Tests: `tests/test_corpus.py` (6 new). Full suite: **80 passed**.
+
+### 14.3 Blocked on your account steps
+1. Hugging Face access to `PriceWang/cs2dem` (manual approval by the dataset owner)
+2. A Hugging Face read token
+3. Kaggle phone verification
+4. Kaggle Secret `HF_TOKEN`
+5. Kaggle API key at `%USERPROFILE%\.kaggle\kaggle.json`
+
+After that, the notebook is pushed and run via the Kaggle CLI from this machine, and its output imported.
+
+---
+
+## Entry 015 — P1d complete: first Kaggle corpus run
+
+**Date:** 2026-12-25  **Type:** STAGE-END  **Phase:** P1d  **Branch:** `phase1-data-foundation`
+
+### 15.1 Account setup (done)
+- Hugging Face access to `PriceWang/cs2dem` approved; read token stored only as the Kaggle Secret `HF_TOKEN`.
+- Kaggle: phone verified, notebook `trace-corpus-builder` (private).
+- **Kaggle API changed:** it now issues an API *token* instead of a `kaggle.json` download. The CLI
+  (kaggle 2.2.5) reads it from `%USERPROFILE%\.kaggle\access_token`. This replaces step 5 of Entry 014.
+
+### 15.2 Issues on the way
+1. **Secrets are not given to runs started from the CLI.** `kaggle kernels push` runs failed at
+   `get_secret('HF_TOKEN')` with HTTP 400, even with the secret attached. Runs started from the website
+   (*Save Version → Save & Run All*) do get it. **Workflow:** the notebook version is pushed from this
+   machine; each batch is started with one click on the website; results are downloaded and imported from here.
+2. **Kaggle's `7z` has no RAR codec** ("Unsupported Method"), and extraction stopped at the first tool.
+   Fixed in `d502228`: extraction now tries `unrar` → `7z`/`7zz` → `bsdtar` in turn, removing a failed
+   attempt's partial output (and nothing else); the notebook also installs `unrar` (present on Kaggle).
+3. Kaggle usernames are kept out of the repo: the notebook is pushed from a temporary copy with the
+   username filled in; `notebooks/kernel-metadata.json` keeps the `KAGGLE_USERNAME` placeholder.
+
+### 15.3 Run result (notebook version 6, CPU, internet on)
+- **40 series → 103 maps, 103 valid, 0 failed, 0 duplicates**, in **1 h 42 min** (budget 10.5 h).
+  Downloads ran at about 200–400 MB/s (a 1.3 GB bo5 archive in 3–4 s); each map took **23–124 s**
+  (parse + validation + 3D visibility); most of the time is parsing.
+- Output zip: **564 MB** for 103 maps (about 5.5 MB per map, pro matches run longer than the old local ones).
+- Events: 40 different events, 2024–2026 (ESL Pro League S19–S24, IEM Cologne/Chengdu/Melbourne/Rio/Kraków,
+  BLAST Bounty/Open/World Final, PGL Major Singapore 2026, PGL Astana, Esports World Cup 2025/2026, …).
+- Two maps came as two demo files each (`…-p1`/`…-p2`, a restarted server); they are stored as separate matches.
+
+### 15.4 Imported corpus (local)
+- `python -m tracecore.corpus import` added **102** matches; the 103rd is the same demo (SHA-256) as local
+  `Match02_legacy-vs-parivision-m2-mirage` (Thunderpick World Championship 2026), so dedupe worked across sources.
+- **Corpus now: 119 unique usable maps, 2,530 rounds, 638 MB of stores** (manifest has 123 rows: 4 duplicates).
+
+| Map | Matches |
+|---|---|
+| Mirage | 41 |
+| Dust2 | 17 |
+| Ancient | 14 |
+| Inferno | 14 |
+| Anubis | 11 |
+| Nuke | 10 |
+| Overpass | 6 |
+| Vertigo | 3 |
+| Cache | 2 |
+| Train | 1 |
+
+- **Event year:** 2024: 17, 2025: 26, 2026: 38. 21 pro maps have no year because their event names carry
+  none (ESL Pro League seasons, Fissure Playground); together with the 17 local maps that makes 38 unknown.
+  For P4's time-based splits, a match date should come from the demo itself or the patch version.
+
+### 15.5 Learned callouts for every map
+- `python -m tracecore.corpus places` rebuilt `data/maps/<map>_places.parquet` for all 10 maps (21k–88k reference points each; 13 MB in total, tracked in git).
+- **Held-out check** (build on about 75% of matches, test 60k positions from the rest):
+
+| Map | Train / test matches | Agreement with the game |
+|---|---|---|
+| Dust2 | 13 / 4 | 98.7% |
+| Cache | 1 / 1 | 98.0% |
+| Inferno | 11 / 3 | 97.5% |
+| Anubis | 9 / 2 | 97.3% |
+| Nuke | 8 / 2 | 96.9% |
+| Ancient | 11 / 3 | 96.0% |
+| Overpass | 5 / 1 | 94.7% |
+| Vertigo | 2 / 1 | 93.9% |
+| Mirage | 31 / 10 | 92.4% |
+| Train | 1 / 0 | not testable |
+
+  Compared with the 79% of the asset place volumes (Entry 009), every map is now well above it.
+- Tests: **183 passed** (the suite grew because some tests run once per stored match; 1 new extraction test).
+
+### 15.6 Open items carried forward
+- Grow the corpus in more batches (one click each; resume via the previous run's `manifest.csv`),
+  especially Vertigo, Train and Overpass, which are thin.
+- Match date for matches whose event name has no year.
+- Licence of `PriceWang/cs2dem` is unknown: legal check before any commercial use (Entry 013).
+- Store size grows about 5.5 MB per map: fine locally; object storage (P1c) takes over in production.
+
+### 15.7 Phase 1 status
+P1a–P1d are complete. **Phase 1 (data foundation) is done**; next is P2 (exact match analytics).

@@ -28,6 +28,9 @@ SAFE_ID = re.compile(r'^[A-Za-z0-9_-]{1,128}$')
 active = {'n': 0}
 
 app = FastAPI(title="TRACE API")
+
+from v1 import router as v1_router  # noqa: E402  (platform API: uploads, jobs, matches)
+app.include_router(v1_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED if '*' not in ALLOWED else ['*'],

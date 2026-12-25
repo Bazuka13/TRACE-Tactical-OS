@@ -1,5 +1,5 @@
-# TRACE API container. Build from the repo root:
-#   docker build -f infra/Dockerfile.api -t trace-api .
+# TRACE application image (API and worker). Build from the repo root:
+#   docker build -f infra/Dockerfile.api -t trace-app .
 FROM python:3.12-slim
 
 # libgomp1 is required by LightGBM/CatBoost OpenMP runtimes on slim images
@@ -7,15 +7,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-ENV TRACE_HOME=/app
+ENV TRACE_HOME=/app \
+    PYTHONUNBUFFERED=1
 
 COPY services/api/requirements.txt services/api/requirements.txt
 RUN pip install --no-cache-dir -r services/api/requirements.txt
 
-COPY packages/tracecore packages/tracecore
-RUN pip install --no-cache-dir --no-deps ./packages/tracecore
+COPY packages packages
+RUN pip install --no-cache-dir --no-deps ./packages/tracecore ./packages/traceplatform
 
-COPY services/api services/api
+COPY services services
 COPY data/maps data/maps
 COPY data/splits.csv data/splits.csv
 COPY models models

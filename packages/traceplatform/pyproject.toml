@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "traceplatform"
+version = "0.1.0"
+description = "TRACE platform layer: configuration, database models, object storage, background jobs"
+requires-python = ">=3.11"
+dependencies = [
+    "tracecore",
+    "sqlalchemy>=2.1",
+    "alembic>=1.20",
+    "psycopg[binary]>=3.3",
+    "boto3>=1.45",
+    "arq>=0.28",
+]
+
+[tool.setuptools.packages.find]
+include = ["traceplatform*"]
+
+[tool.setuptools.package-data]
+traceplatform = ["alembic.ini", "migrations/*.py", "migrations/*.mako", "migrations/versions/*.py"]
