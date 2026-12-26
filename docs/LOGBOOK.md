@@ -40,6 +40,7 @@ It lets us compare what we first thought against where we are now.
 | 017 | 2026-12-25 | P2 | STAGE-END | Analytics + parser 2.1.0; kills/HS/multi-kills equal the game's scoreboard on all 180 players |
 | 018 | 2026-12-25 | P1/P2 | CHANGE | P1 + P2 merged into master; Kaggle run 2 = refresh of run 1 with parser 2.1.0 + new series toward 300 maps |
 | 019 | 2026-12-26 | P1d | STAGE-END | Kaggle run 2: corpus 241 maps; 2024 demos failed on a missing field (fixed); bomb-death rule by game build; run 3 set up |
+| 020 | 2026-12-26 | P1d | STAGE-END | Kaggle run 3: 246 maps, 0 failed; corpus 465 maps (P1 target of 300 met); scoreboard check on 466 matches |
 
 ---
 
@@ -1166,3 +1167,41 @@ new corpus, LLM match summary). In parallel: Kaggle batches to reach 300+ maps w
 - New notebook setting `RETRY_FAILED`: series that failed in the attached run are taken again (whole series), then new
   ones. `N_SERIES = 100` = the 40 failed series + 60 new; about 4.5 h expected.
 - Expected after import: all stores on parser 2.1.0 and well over 300 maps.
+
+---
+
+## Entry 020 — Kaggle run 3: corpus target met
+
+**Date:** 2026-12-26  **Type:** STAGE-END  **Phase:** P1d (corpus)
+
+### 20.1 Run 3
+- Resumed from run 2's manifest (private dataset), retried run 2's **40 failed series** and took **60 new** ones.
+- **246 maps parsed, 0 failed, in 4 h 10 min**; 1.3 GB bundle. Imported 246 (22 replaced parser-2.0.0 copies).
+- 139 stores come from builds without `cash_earned_total` and 5 without `ducking` (listed in `meta.missing_fields`);
+  the fix from Entry 019 held on all of them.
+
+### 20.2 Corpus now (correction to Entry 016: the P1 target is met)
+**469 stores = 465 usable unique maps**, 9,789 rounds in run bundles, 58 events, 2.5 GB of stores:
+Mirage 108, Dust2 76, Nuke 72, Inferno 64, Ancient 48, Anubis 40, Overpass 21, Vertigo 13, Cache 12, Train 11.
+By year: 2024 89, 2025 133, 2026 145, unknown 98. Every store is parser 2.1.0 except 3 copies the platform made of
+local demos during the P1c ingest tests (UUID-named, duplicates of Match03/04/14); they are left for the platform to manage.
+
+### 20.3 Scoreboard check on 466 matches (4,660 player-matches)
+| Stat | Exact | Difference |
+|---|---|---|
+| 3k / 4k / ace rounds | **4,660 / 4,660** | 0 |
+| Kills | 4,658 / 4,660 | 2 (one round, below) |
+| Headshot kills | 4,659 / 4,660 | 1 (same round) |
+| Deaths | 4,620 / 4,660 | 40 |
+| Assists | 4,651 / 4,660 | 9 |
+| Damage | — | per match: median **0.15%**, 90% under 0.44%, 99% under 1.83%; 2 matches over 5% |
+
+- **Voided stats in one round:** VP vs M80 (PGL Astana 2025, round 7): two kills in the events, then four "world" deaths at
+  the same instant and an 8-minute pause; the round's result stands in the score, but the game's scoreboard credits
+  nobody for it. A technical restore that reset player stats; documented, not modelled.
+- Damage outliers (EWC 2025 NAVI vs 3DMAX, 14.6%; EPL 19 BIG vs BOSS Vertigo, 6.3%) are demos with missing hit events.
+- Analytics on all 469 stores: 398 s, 0 failures. Tests: **546 passed** (the real-store tests now cover the whole corpus).
+
+### 20.4 Next
+P1's corpus criterion is met and P2 holds on the full corpus. Next is P3 (platform + team app MVP, M1 retrained on this
+corpus). The Kaggle setup (notebook + `trace-corpus-manifest` dataset + `RETRY_FAILED`) can add more batches at any time.

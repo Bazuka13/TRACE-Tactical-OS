@@ -67,9 +67,9 @@ python -m tracecore.analytics scout NAVI --map de_mirage   # scouting report acr
 - **Spatial:** heatmaps per player/side/round phase; utility landing spots (clustered, with callouts).
 - **Scouting:** per team and map: site choice by buy type, CT setups and each player's CT spot, AWP spots,
   common T-side utility, and player numbers with a heuristic role.
-- **Checked against the game:** on 220 matches (2,200 player-matches, every map pool), kills, headshots
-  and 3k/4k/ace rounds match the scoreboard exactly for every player; deaths for 2,174 and assists for
-  2,194; damage within 0.27% per match (median; fractional health). See logbook entries 017 and 019.
+- **Checked against the game:** on 466 matches (4,660 player-matches, every map pool), 3k/4k/ace rounds
+  match the scoreboard for every player, kills for all but 2, headshots for all but 1, deaths for 4,620 and
+  assists for 4,651; damage within 0.15% per match (median; fractional health). See logbook entries 017-020.
 
 ## Map geometry
 
