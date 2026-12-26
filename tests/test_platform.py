@@ -48,10 +48,25 @@ def test_broken_demo_fails_cleanly_and_can_be_retried(tmp_path):
     assert again['deduplicated'] and again['job_id'] and again['match_id'] == r['match_id']
 
 
-def test_api_rejects_non_demo_uploads():
+def _signed_in_client(org_id=None, role='owner'):
+    """A test client signed in as a new account with `role` in org_id (or a new organisation)."""
+    import uuid
     from fastapi.testclient import TestClient
+    from traceplatform import auth
     import main
+    email = 'p-%s@example.com' % uuid.uuid4().hex[:10]
+    with session_scope() as s:
+        u = auth.create_user(s, email, 'platform test password')
+        if org_id is None:
+            org_id = auth.create_org(s, 'Platform tests').id
+        auth.set_member(s, org_id, u, role)
     c = TestClient(main.app)
+    assert c.post('/api/v1/auth/login', json={'email': email, 'password': 'platform test password'}).status_code == 200
+    return c
+
+
+def test_api_rejects_non_demo_uploads():
+    c = _signed_in_client()
     assert c.post('/api/v1/demos', content=b'hello', headers={'X-Filename': 'x.txt'}).status_code == 415
     assert c.post('/api/v1/demos', content=b'hello', headers={'X-Filename': 'x.dem'}).status_code == 415
     assert c.get('/api/v1/jobs/not-a-uuid').status_code == 404
@@ -80,9 +95,9 @@ def test_real_demo_ingest_end_to_end():
     assert register_demo(SMALL_DEMO)['deduplicated']
 
     # the stats and heatmap endpoints read the store back from object storage (no local copy kept)
-    from fastapi.testclient import TestClient
-    import main
-    c = TestClient(main.app)
+    with session_scope() as s:
+        org_id = s.get(Match, __import__('uuid').UUID(r['match_id'])).org_id
+    c = _signed_in_client(org_id, role='player')
     st = c.get('/api/v1/matches/%s/stats' % r['match_id'])
     assert st.status_code == 200, st.text
     body = st.json()

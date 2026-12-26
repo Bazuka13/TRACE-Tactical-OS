@@ -30,10 +30,13 @@ active = {'n': 0}
 app = FastAPI(title="TRACE API")
 
 from v1 import router as v1_router  # noqa: E402  (platform API: uploads, jobs, matches)
+from accounts import router as accounts_router  # noqa: E402  (sign-in, organisations, members)
+app.include_router(accounts_router)
 app.include_router(v1_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED if '*' not in ALLOWED else ['*'],
+    allow_credentials='*' not in ALLOWED,  # the session cookie is sent only to listed origins
     allow_methods=['*'],
     allow_headers=['*'],
 )

@@ -151,7 +151,7 @@ writes the match, players and round summaries to the database.
 
 | Piece | Development (Docker) | Without Docker (fallback) |
 |---|---|---|
-| Database | Postgres 17 on `127.0.0.1:55432` | SQLite `data/trace.db` |
+| Database | Postgres 17 on `127.0.0.1:15432` | SQLite `data/trace.db` |
 | Job queue | Redis 7 on `127.0.0.1:6379` + `services/worker` | jobs run inline |
 | Object storage | SeaweedFS (S3 API) on `127.0.0.1:8333` | `data/storage/` |
 
@@ -162,9 +162,35 @@ python -m traceplatform migrate            # create/upgrade the schema
 python services/worker/main.py             # background worker (separate terminal)
 python -m traceplatform ingest data/demos/some_match.dem
 python -m traceplatform matches            # list matches and status
+python -m traceplatform user add you@team.gg --org "My Team"   # account + organisation (asks a password)
+python -m traceplatform org                # organisations, members, roles
 ```
 
-API (no accounts yet; everything belongs to a default dev organisation):
+### Accounts and organisations
+
+Every match, upload and job belongs to an organisation. Members have a role: **owner** (everything,
+incl. members), **analyst** (upload and analyse), **player** and **broadcaster** (view). A request is
+signed in with the `trace_session` cookie (web app) or `Authorization: Bearer <token>` (scripts; the
+token is returned by sign-in). With several organisations, pick one with the `X-Org: <slug>` header.
+
+- The first account on a fresh install creates its organisation in the web app; after that, sign-up is
+  closed (`TRACE_OPEN_SIGNUP=1` opens it) and owners add members.
+- Passwords are hashed with scrypt; sessions last `TRACE_SESSION_DAYS` (14) and only their hash is stored;
+  5 failed sign-ins for one email (20 per address) lock sign-in for 15 minutes.
+- Behind HTTPS set `TRACE_COOKIE_SECURE=1`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/v1/auth/config` | whether sign-up is open |
+| `POST` | `/api/v1/auth/signup` | first account + organisation (`email`, `password`, `display_name`, `org_name`) |
+| `POST` | `/api/v1/auth/login` / `logout` | sign in (sets the cookie, returns a token) / out |
+| `GET` | `/api/v1/auth/me` | current user and their organisations with roles |
+| `POST` | `/api/v1/auth/password` | change password (signs out other sessions) |
+| `POST` | `/api/v1/orgs` | create another organisation |
+| `GET` `POST` | `/api/v1/org/members` | list members / add one (existing account, or new with an initial password) |
+| `PATCH` `DELETE` | `/api/v1/org/members/{user_id}` | change role / remove (an organisation keeps at least one owner) |
+
+### Match API (inside the chosen organisation)
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -174,7 +200,7 @@ API (no accounts yet; everything belongs to a default dev organisation):
 | `GET` | `/api/v1/matches/{id}` | match detail: teams, score, players, round results, validation |
 | `GET` | `/api/v1/matches/{id}/stats` | exact analytics: players, team results, rounds |
 | `GET` | `/api/v1/matches/{id}/heatmap` | position heatmap grid (`side`, `slot`, `phase`, `bins`) |
-| `GET` | `/api/v1/scouting?team=&map=` | scouting report across stored matches |
+| `GET` | `/api/v1/scouting?team=&map=&source=` | scouting report: `source=org` (this organisation's matches) or `pro` (the pro corpus) |
 
 ## Deployment (single server)
 

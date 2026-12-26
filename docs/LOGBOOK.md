@@ -41,6 +41,8 @@ It lets us compare what we first thought against where we are now.
 | 018 | 2026-12-25 | P1/P2 | CHANGE | P1 + P2 merged into master; Kaggle run 2 = refresh of run 1 with parser 2.1.0 + new series toward 300 maps |
 | 019 | 2026-12-26 | P1d | STAGE-END | Kaggle run 2: corpus 241 maps; 2024 demos failed on a missing field (fixed); bomb-death rule by game build; run 3 set up |
 | 020 | 2026-12-26 | P1d | STAGE-END | Kaggle run 3: 246 maps, 0 failed; corpus 465 maps (P1 target of 300 met); scoreboard check on 466 matches |
+| 021 | 2026-12-26 | P3 | STAGE-START + DECISION | Platform + team app MVP in 4 sub-stages; built-in accounts first (Keycloak later); LLM provider decided at P3d |
+| 022 | 2026-12-26 | P3a | STAGE-END + ISSUE | Accounts, sessions, roles; every v1 endpoint org-scoped; dev Postgres port moved (Windows reserved range) |
 
 ---
 
@@ -1205,3 +1207,73 @@ local demos during the P1c ingest tests (UUID-named, duplicates of Match03/04/14
 ### 20.4 Next
 P1's corpus criterion is met and P2 holds on the full corpus. Next is P3 (platform + team app MVP, M1 retrained on this
 corpus). The Kaggle setup (notebook + `trace-corpus-manifest` dataset + `RETRY_FAILED`) can add more batches at any time.
+
+---
+
+## Entry 021 — P3 start: platform + team app MVP
+
+**Date:** 2026-12-26  **Type:** STAGE-START + DECISION  **Phase:** P3  **Branch:** `phase3-platform`
+
+### 21.1 Where we start
+- Database schema already has organisations, users, memberships (owner / analyst / player / broadcaster),
+  demo files, matches, rounds, players and jobs, but **no sign-in**: every v1 call runs as a default `dev` organisation.
+- API v1: upload, jobs, matches, stats, heatmap, scouting. The old unversioned API (`services/api/main.py`) still
+  serves the 2D replay over WebSocket with the threat and win-probability models, on the old 17-match data format.
+- Web app: two single files (`App.tsx` 1,829 lines, `VideoHub.tsx` 2,686 lines) talking to the old API.
+- Models: M1 win probability (LightGBM) and the threat/ambush model (CatBoost), trained on the old 17 Mirage matches.
+- Corpus: 465 maps on parser 2.1.0 with exact analytics (Entry 020).
+
+### 21.2 Sub-stages
+| Stage | Scope | Exit check |
+|---|---|---|
+| **P3a** Accounts and org scoping | Users with passwords, sessions, org membership and roles; every v1 endpoint checks the caller's org; member management; CLI for accounts; scouting over the org's matches or the pro corpus | Tests: one org can never see another's matches, roles enforced, login/logout/expiry |
+| **P3b** Team web app | New routed React app (router, data fetching, one design system): sign-in, match library, upload with live status, match page (score, round timeline, players, team stats, heatmaps), scouting page; 2D replay on the v2 match store | A user signs in, uploads a demo and browses the finished match in the browser |
+| **P3c** Models on the new corpus | M1 retrained on the 465-map corpus (time-based split, calibration), threat model on v2 features; win-probability graph and threat moments on the match page; part of the ingest job | M1 beats the old model on held-out matches; graph and moments shown |
+| **P3d** Match summary + MVP check | Rules produce structured findings; an LLM only phrases them (works without one: plain template); old API and old web files removed | **MVP:** upload to full match page in < 3 min |
+
+### 21.3 Decisions
+- **Accounts are built into TRACE first** (email + password, server-side sessions), instead of the plan's default of a
+  self-hosted Keycloak. Reason: the MVP runs as one box and Keycloak is a heavy extra service to run and configure.
+  Passwords are hashed with scrypt (Python standard library); sessions are random tokens stored only as hashes, sent as an
+  httpOnly SameSite cookie or a Bearer header; logins are rate-limited. An OIDC login (Keycloak, Google, Steam) can be added
+  beside it later without changing the org/role model.
+- New accounts: the first account on a fresh install creates its organisation; after that, sign-up is closed unless
+  `TRACE_OPEN_SIGNUP=1`, and owners add members.
+- **LLM provider: decided at P3d.** The summary must also work with no LLM configured (findings in a plain template).
+- The old API and web files stay until P3b's app covers the replay, then they are removed (P3d).
+
+---
+
+## Entry 022 — P3a complete: accounts and organisation scoping
+
+**Date:** 2026-12-26  **Type:** STAGE-END + ISSUE  **Phase:** P3a  **Branch:** `phase3-platform`
+
+### 22.1 Built
+- `traceplatform.auth`: accounts (scrypt password hashes), organisations, members and roles, sessions stored as SHA-256
+  of a random token, expiry (`TRACE_SESSION_DAYS`, 14), revocation (sign-out, password change, disabling an account).
+- Migration `0002_accounts`: `users.password_hash`, `users.is_active`, `auth_sessions`. Checked on SQLite (tests) and on
+  a throwaway Postgres 17 (upgrade, downgrade, upgrade).
+- API (`services/api/accounts.py`, `deps.py`): sign-up (first account on a fresh install, or `TRACE_OPEN_SIGNUP=1`),
+  sign-in/out, `me`, password change, new organisation, members (add existing or new account, change role, remove;
+  the last owner cannot be removed or demoted). Cookie (`httpOnly`, `SameSite=Lax`, `Secure` with
+  `TRACE_COOKIE_SECURE=1`) or Bearer token. Cookie requests that change data from an unknown `Origin` are refused.
+  Sign-in failures are rate-limited (5 per email, 20 per address, 15 min). CORS sends credentials only to listed origins.
+- API v1: every endpoint needs a session and works inside the chosen organisation (`X-Org`, default the first one).
+  Another organisation's match, job or upload answers **404**. Uploads need owner or analyst; members management needs owner.
+- Scouting: `source=org` (this organisation's matches, fetched from object storage when no local copy is kept) or `pro`
+  (the 465-map corpus).
+- CLI: `python -m traceplatform user add | password | disable | enable`, `org`, `ingest --org`.
+- Tests: `tests/test_accounts.py` (isolation between organisations on every match/job endpoint, roles, sign-up rules,
+  expiry, revocation, rate limit, foreign-origin refusal, organisation choice, scouting sources, CLI). **558 passed.**
+
+### 22.2 ISSUE: dev Postgres could not start (port 55432 reserved by Windows)
+After a reboot, Windows (Hyper-V / WinNAT) reserved 55381-55480, which includes the dev Postgres port 55432
+("access forbidden" on bind). The default is now **15432** (`infra/docker-compose.services.yml`, `.env.example`,
+README). A local `.env` written earlier still has 55432 in `POSTGRES_PORT` and `DATABASE_URL` and needs the same change.
+The Postgres container had also been created by the full-stack compose file (no host port); it was recreated from the
+services file with the same `trace_pgdata` volume, so no data is lost.
+
+### 22.3 Not in P3a
+- The old unversioned API (replay WebSocket, video, live feed) has no sign-in yet: it serves only the old local data and
+  is replaced in P3b and removed in P3d.
+- Sign-in with Steam / Google / Keycloak (OIDC), API keys for integrations and invitation emails: later.

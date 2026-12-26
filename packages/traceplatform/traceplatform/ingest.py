@@ -19,7 +19,7 @@ DEV_ORG_SLUG = 'dev'
 
 
 def ensure_dev_org(session):
-    """Single default organisation used until accounts arrive (P3)."""
+    """Default organisation for command-line ingest without --org."""
     org = session.scalar(select(Organization).where(Organization.slug == DEV_ORG_SLUG))
     if org is None:
         org = Organization(name='Development', slug=DEV_ORG_SLUG)
@@ -28,7 +28,7 @@ def ensure_dev_org(session):
     return org
 
 
-def register_demo(path, original_name=None, org_id=None):
+def register_demo(path, original_name=None, org_id=None, uploaded_by=None):
     """Store a demo file and queue it for processing.
 
     Returns dict(match_id, job_id, deduplicated). Re-registering the same file (same SHA-256 in the
@@ -51,7 +51,7 @@ def register_demo(path, original_name=None, org_id=None):
         if not storage.exists(key):
             storage.put_file(key, path)
         demo = DemoFile(org_id=org_id, sha256=sha, size_bytes=path.stat().st_size,
-                        original_name=(original_name or path.name)[:255], storage_key=key)
+                        original_name=(original_name or path.name)[:255], storage_key=key, uploaded_by=uploaded_by)
         s.add(demo)
         s.flush()
         match = Match(org_id=org_id, demo_file_id=demo.id, title=Path(demo.original_name).stem[:255])

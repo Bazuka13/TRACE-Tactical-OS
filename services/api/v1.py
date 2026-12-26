@@ -1,30 +1,24 @@
 # services/api/v1.py
-"""Platform API v1: demo upload -> background processing -> matches.
+"""Platform API v1: demo upload -> background processing -> matches, stats, heatmaps, scouting.
 
-No accounts yet (P3): everything belongs to the default development organisation.
+Every endpoint needs a signed-in user (see deps.py) and works inside one organisation: a match,
+job or upload of another organisation answers 404, as if it did not exist.
 """
 import asyncio
 import re
 import tempfile
 import uuid
-from functools import lru_cache
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 
+from deps import Ctx, ensure_db, org_ctx
 from traceplatform.config import get_settings
 from traceplatform.db import session_scope
 from traceplatform.models import Job, Match
 
 router = APIRouter(prefix='/api/v1', tags=['v1'])
-
-
-@lru_cache(maxsize=1)
-def ensure_db():
-    from traceplatform import migrate
-    migrate.upgrade()
-    return True
 
 
 def _uuid(value, what):
@@ -41,12 +35,11 @@ def match_summary(m):
 
 
 @router.post('/demos', status_code=202)
-async def upload_demo(request: Request):
+async def upload_demo(request: Request, ctx: Ctx = Depends(org_ctx('upload'))):
     """Upload a .dem file as the raw request body (file name in the X-Filename header).
 
-    The file is stored, deduplicated by SHA-256, and queued for processing.
+    The file is stored, deduplicated by SHA-256 within the organisation, and queued for processing.
     Poll GET /api/v1/jobs/{job_id} or GET /api/v1/matches/{match_id} for progress."""
-    await asyncio.to_thread(ensure_db)
     name = Path(request.headers.get('x-filename', 'upload.dem')).name
     name = re.sub(r'[^A-Za-z0-9_.-]', '_', name)[:200] or 'upload.dem'
     if not name.lower().endswith('.dem'):
@@ -70,7 +63,7 @@ async def upload_demo(request: Request):
         if not magic.startswith(b'PBDEMS2'):
             raise HTTPException(415, 'not a CS2 demo file')
         from traceplatform.ingest import register_demo
-        result = await asyncio.to_thread(register_demo, path, name)
+        result = await asyncio.to_thread(register_demo, path, name, ctx.org_id, ctx.user_id)
 
     if result['job_id']:
         from traceplatform.jobs import enqueue_async
@@ -85,11 +78,10 @@ async def upload_demo(request: Request):
 
 
 @router.get('/jobs/{job_id}')
-def get_job(job_id: str):
-    ensure_db()
+def get_job(job_id: str, ctx: Ctx = Depends(org_ctx('view'))):
     with session_scope() as s:
         j = s.get(Job, _uuid(job_id, 'job'))
-        if j is None:
+        if j is None or j.org_id != ctx.org_id:
             raise HTTPException(404, 'job not found')
         return {'id': str(j.id), 'kind': j.kind, 'status': j.status, 'attempts': j.attempts,
                 'match_id': str(j.match_id) if j.match_id else None, 'result': j.result, 'error': j.error,
@@ -99,22 +91,39 @@ def get_job(job_id: str):
 
 
 @router.get('/matches')
-def list_matches(status: str | None = None, limit: int = 100):
-    ensure_db()
+def list_matches(status: str | None = None, limit: int = 100, ctx: Ctx = Depends(org_ctx('view'))):
     with session_scope() as s:
-        q = select(Match).order_by(Match.created_at.desc()).limit(max(1, min(limit, 500)))
+        q = (select(Match).where(Match.org_id == ctx.org_id)
+             .order_by(Match.created_at.desc()).limit(max(1, min(limit, 500))))
         if status:
             q = q.where(Match.status == status)
         return {'matches': [match_summary(m) for m in s.scalars(q)]}
 
 
-def _ready_match(s, match_id):
+def _org_match(s, match_id, ctx):
     m = s.get(Match, _uuid(match_id, 'match'))
-    if m is None:
+    if m is None or m.org_id != ctx.org_id:
         raise HTTPException(404, 'match not found')
+    return m
+
+
+def _ready_match(s, match_id, ctx):
+    m = _org_match(s, match_id, ctx)
     if m.status != 'ready':
         raise HTTPException(409, 'match is %s' % m.status)
     return m
+
+
+def local_store(m):
+    """The match store on local disk (data/matches/<id>), fetched from object storage if it is not kept there."""
+    from tracecore.parse import store
+    from traceplatform.storage import download_prefix, get_storage
+    d = store.match_dir(str(m.id))
+    if not (d / 'meta.json').exists():
+        if not m.store_prefix:
+            raise HTTPException(404, 'match data not available')
+        download_prefix(get_storage(), m.store_prefix, d)
+    return d
 
 
 def _store_table(m, rel):
@@ -142,11 +151,10 @@ def _records(df):
 
 
 @router.get('/matches/{match_id}/stats')
-def match_stats(match_id: str):
+def match_stats(match_id: str, ctx: Ctx = Depends(org_ctx('view'))):
     """Exact analytics of a match: per-player totals, per-team results and the round list."""
-    ensure_db()
     with session_scope() as s:
-        m = _ready_match(s, match_id)
+        m = _ready_match(s, match_id, ctx)
         return {'match_id': str(m.id), 'map': m.map_name, 'teams': [m.team0_name, m.team1_name],
                 'players': _records(_store_table(m, 'analytics/players.parquet')),
                 'teams_stats': _records(_store_table(m, 'analytics/teams.parquet')),
@@ -155,16 +163,15 @@ def match_stats(match_id: str):
 
 @router.get('/matches/{match_id}/heatmap')
 def match_heatmap(match_id: str, side: int | None = None, slot: int | None = None, phase: str | None = None,
-                  bins: int = 64):
+                  bins: int = 64, ctx: Ctx = Depends(org_ctx('view'))):
     """Alive-player position counts on a bins x bins radar grid (rows = image y), per vertical level."""
     from tracecore.analytics import spatial
     if not 8 <= bins <= 256:
         raise HTTPException(422, 'bins must be between 8 and 256')
     if phase is not None and phase not in spatial.PHASES:
         raise HTTPException(422, 'phase must be one of %s' % ', '.join(spatial.PHASES))
-    ensure_db()
     with session_scope() as s:
-        m = _ready_match(s, match_id)
+        m = _ready_match(s, match_id, ctx)
         frames = _store_table(m, 'frames.parquet')
         rounds = _store_table(m, 'rounds.parquet')
         map_name = m.map_name
@@ -178,24 +185,36 @@ def match_heatmap(match_id: str, side: int | None = None, slot: int | None = Non
 
 
 @router.get('/scouting')
-def scouting_report(team: str, map: str | None = None):
-    """Scouting report for a team across the stored matches it appears in."""
+def scouting_report(team: str, map: str | None = None, source: str = 'org', ctx: Ctx = Depends(org_ctx('view'))):
+    """Scouting report for a team: across this organisation's matches (`source=org`) or the pro corpus (`pro`)."""
     from tracecore.analytics import scouting
     if not team.strip():
         raise HTTPException(422, 'team is required')
-    rep = scouting.report(team, map_name=map)
+    if source == 'org':
+        with session_scope() as s:
+            ms = list(s.scalars(select(Match).where(Match.org_id == ctx.org_id, Match.status == 'ready')))
+            ids = []
+            for m in ms:
+                try:
+                    local_store(m)
+                    ids.append(str(m.id))
+                except Exception:  # noqa: BLE001  (a match whose files are gone is left out)
+                    continue
+    elif source == 'pro':
+        ids = scouting.corpus_matches()
+    else:
+        raise HTTPException(422, 'source must be org or pro')
+    rep = scouting.report(team, map_name=map, match_ids=ids)
     if not rep['matches']:
-        raise HTTPException(404, 'no stored matches for this team')
+        raise HTTPException(404, 'no matches for this team')
+    rep['source'] = source
     return rep
 
 
 @router.get('/matches/{match_id}')
-def get_match(match_id: str):
-    ensure_db()
+def get_match(match_id: str, ctx: Ctx = Depends(org_ctx('view'))):
     with session_scope() as s:
-        m = s.get(Match, _uuid(match_id, 'match'))
-        if m is None:
-            raise HTTPException(404, 'match not found')
+        m = _org_match(s, match_id, ctx)
         out = match_summary(m)
         out.update({
             'parser_version': m.parser_version,
@@ -205,3 +224,6 @@ def get_match(match_id: str):
                                'reason': r.reason, 'plant_site': r.plant_site} for r in m.rounds],
         })
         return out
+
+
+__all__ = ['router', 'ensure_db', 'local_store']

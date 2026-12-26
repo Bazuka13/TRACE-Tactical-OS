@@ -34,11 +34,14 @@ def _usable_matches():
     return ids
 
 
-def find_team(name, map_name=None):
-    """[(match_id, team_id, meta)] for matches where a team name equals or contains `name`."""
+def find_team(name, map_name=None, match_ids=None):
+    """[(match_id, team_id, meta)] for matches where a team name equals or contains `name`.
+    `match_ids` limits the search (e.g. to one organisation's matches); default: every stored match."""
     q = name.strip().lower()
     out = []
-    for m in _usable_matches():
+    for m in (_usable_matches() if match_ids is None else match_ids):
+        if not (store.match_dir(m) / 'meta.json').exists():
+            continue
         meta = store.load_meta(m)
         if map_name and meta.get('map_name') != map_name:
             continue
@@ -183,8 +186,16 @@ def _players(p, lurk, ct_pos):
                 't_entry_rate', 't_spacing', 'ct_spots', 'role']].to_dict('records')
 
 
-def report(team, map_name=None):
-    games = find_team(team, map_name)
+def corpus_matches():
+    """Match ids of the pro corpus (imported bundles and local demos in the corpus manifest), duplicates left out."""
+    from tracecore.corpus import manifest as M
+    df = M.load(M.MANIFEST)
+    ok = df[(df.valid == 'True') & (df.duplicate_of == '') & (df.match_id != '')]
+    return [m for m in ok.match_id if (store.match_dir(m) / 'meta.json').exists()]
+
+
+def report(team, map_name=None, match_ids=None):
+    games = find_team(team, map_name, match_ids)
     names = Counter(meta['teams'][str(tm)] for _, tm, meta in games)
     rep = {'query': team, 'team': names.most_common(1)[0][0] if names else None, 'matches': len(games), 'maps': []}
     by_map = {}
