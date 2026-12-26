@@ -1,5 +1,8 @@
 # TRACE — Platform Plan (v2)
 
+> **Changes:** 2026-12-26: accounts are built in first (Keycloak later, logbook 021); a dedicated
+> design and UX phase P8 added after the functional phases, hardening becomes P9 (logbook 025).
+
 > TRACE turns CS2 match data (demo files, VODs and live observer feeds) into
 > second-by-second tactical analysis, per-player insight, predictions and
 > broadcast-ready visuals, for three kinds of users: **teams and organisations**,
@@ -318,6 +321,68 @@ Split the two single files into a routed app with shared components:
 - **Design:** one TRACE design system (tokens, dark theme), responsive, accessible
   colour scales for threat and teams.
 
+Until the product works end to end, the frontend stays **functional**: clear, consistent and usable,
+but with no visual polish work. The real design work is its own phase (§10.1, P8) once the main logic
+of every workspace is finished.
+
+### 10.1 Design and UX overhaul (P8)
+
+**When:** after P3–P7 work end to end (team, player and broadcast features, models, live). Designing
+earlier would mean redesigning screens whose content still changes.
+
+**Goal:** a website and app that look and feel like nothing else in esports analytics: distinctive,
+interactive, fast, and easy to use for analysts, players and casters. Not a generic template and not
+"AI slop".
+
+**1. Research first (before any pixel).**
+- Study how strong products and sites are designed: Framer sites and templates, Awwwards, Godly,
+  Siteinspire, Land-book, Mobbin and Refero (real app flows), product sites such as Linear, Vercel,
+  Stripe, Raycast, Arc, Figma, Notion; data and editorial work such as Observable, The Pudding,
+  FT and Bloomberg graphics; esports products (HLTV, Leetify, Scope.gg, FACEIT) and broadcast
+  graphics (BLAST, PGL, ESL) for what our users already know.
+- For each reference, write down what works and why (layout, type, motion, interaction, density),
+  not just screenshots.
+- Output: a moodboard and two or three written design directions; the owner picks one before the
+  design system is built.
+
+**2. Rules: what TRACE will not look like.**
+- No purple/blue "AI" gradients, gradient text, glowing blobs, glassmorphism by default, neon
+  outlines or noise backgrounds used as decoration.
+- No generic hero ("Unlock the power of..."), no grid of identical feature cards with icons, no stock
+  3D shapes, no emoji as icons, no unedited component-library look (shadcn/Material defaults).
+- No animation for its own sake: no floating or bouncing elements, no scroll-jacking, no
+  auto-playing carousels, no parallax gimmicks, no long entrance animations that delay content.
+
+**3. Rules: what TRACE will look and feel like.**
+- **Identity from the game itself:** radar views, map callouts, tactical lines and broadcast language;
+  a typography-led layout with a defined type scale; a restrained palette where team colours (T/CT)
+  and threat are the only strong colours; real data instead of placeholder illustrations.
+- **Motion with a purpose:** motion explains a change of state (scrubbing a replay, moving between
+  rounds, opening a player, a stat updating live). Short (about 150–300 ms), eased, interruptible;
+  `prefers-reduced-motion` always respected. The interactive pieces (replay, timeline, win-probability
+  graph, heatmaps, map views) are where the "wow" comes from, not decoration.
+- **UX rules:** Nielsen's heuristics; clear information hierarchy (overview, then detail); one primary
+  action per screen; designed empty, loading (skeletons), error and first-run states; keyboard-first for
+  analysts (shortcuts, command palette); fast perceived performance; consistent components and wording.
+- **Accessibility:** WCAG 2.2 AA (contrast, focus states, keyboard, screen-reader labels),
+  colour-blind-safe team and threat scales, readable at broadcast distance for overlays.
+- **Responsive:** desktop-first for analysis, fully usable on tablets and phones (players checking
+  their stats, casters on the move).
+
+**4. Deliverables.**
+- Design system: tokens (colour, type, spacing, radius, elevation, motion), components, documented
+  in Storybook; no hard-coded colours or sizes in pages.
+- Designs or code prototypes for every page; then the implementation: public website (landing,
+  features, pricing if commercial, docs), team app, player app, broadcast control room and overlays.
+- Visual regression tests (Playwright screenshots) so the design does not drift.
+
+**5. Exit check.**
+- The owner approves the chosen direction and the finished pages.
+- 3–5 real users (an analyst, a player, a caster) finish set tasks (upload a demo, find why a round
+  was lost, scout an opponent, set up an overlay) without help; issues found are fixed.
+- Lighthouse accessibility 95+ on every page; no reduced-motion violations; every colour and size
+  comes from tokens.
+
 ---
 
 ## 11. Phased roadmap
@@ -334,10 +399,12 @@ Each phase ends with something usable and a clear exit check.
 | **P5 — Live & broadcast** (≈3 wks) | `services/live`, GSI from observer, delay buffer, overlays, control room, watch page | A live (or simulated live from demo) match drives overlays in OBS at p95 < 250 ms |
 | **P6 — Video CV v2** (≈4 wks, GPU) | Synthetic renderer, auto-labelling via demo–VOD alignment, detector, tracker, auto-calibration, HUD OCR, VOD sync | Position error and ID-switch targets met on held-out VODs; VOD-only upload produces analysis |
 | **P7 — Player product** (≈2–3 wks) | FACEIT import, personal dashboard, trends, mistake clips | A player links an account and sees analysis of their recent matches |
-| **P8 — Hardening & scale** (ongoing) | Observability, load tests, backups, billing/plans if commercial, Twitch Extension, second game research | SLOs defined and monitored |
+| **P8 — Design & UX overhaul** (≈4–6 wks) | Design research (Framer, Awwwards, product and data-viz references), design direction, design system and Storybook, redesign of the website and every workspace, motion and interaction, accessibility, usability tests (§10.1) | Owner approves the direction and the pages; test users finish the key tasks unaided; Lighthouse accessibility 95+ |
+| **P9 — Hardening & scale** (ongoing) | Observability, load tests, backups, billing/plans if commercial, Twitch Extension, second game research | SLOs defined and monitored |
 
 Suggested order of execution: **P0 → P1 → P2 → P3 (MVP)**, with P4 starting once P1
-data exists, then **P5**, **P6**, **P7**.
+data exists, then **P5**, **P6**, **P7**, and **P8** (design) once the main logic of every
+workspace works end to end. Until P8, the frontend is kept functional rather than polished.
 
 ---
 

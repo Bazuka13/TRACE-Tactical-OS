@@ -182,3 +182,40 @@ def test_real_match_matches_scoreboard(mid):
     assert (exact['diff'].abs() <= 1).all(), exact[exact['diff'].abs() > 1]
     dmg = cmp[cmp.stat == 'damage']
     assert (dmg['diff'].abs() / dmg.scoreboard.clip(lower=1)).max() < 0.05
+
+
+def test_team_names_share_a_key_across_spellings():
+    from tracecore.analytics.scouting import team_key
+    same = [('Team Vitality', 'Vitality'), ('Virtus.pro', 'VirtusPro'), ('NAVI', 'Natus Vincere'),
+            ('G2 Esports', 'G2'), ('FaZe Clan', 'FaZe'), ('TheMongolz_', 'The MongolZ'), ('MNGLZ', 'MongolZ'),
+            ('BB TEAM', 'BetBoom Team'), ('LEGACY', 'Legacy'), ('NIP', 'Ninjas in Pyjamas')]
+    for a, b in same:
+        assert team_key(a) == team_key(b), (a, b)
+    assert team_key('G2 Ares') != team_key('G2')  # academy teams stay apart
+    assert team_key('Team') == 'team'  # a one-word name is never emptied
+
+
+REPLAY_MATCH = 'Match14_last-bullet-vs-fengda-m2-mirage'
+
+
+@pytest.mark.skipif(not (store.match_dir(REPLAY_MATCH) / 'meta.json').exists(), reason='Match14 store not available')
+def test_round_replay_payload():
+    import json
+    from tracecore.analytics.replay import N_SLOTS, map_payload, round_replay
+    tables = {t: store.load_table(REPLAY_MATCH, t) for t in ('frames', 'rounds', 'roster', 'kills', 'utility', 'grenades', 'bomb')}
+    r = round_replay(tables, 'de_mirage', 2)
+    n = len(r['ticks'])
+    assert n > 100 and r['ticks'] == sorted(r['ticks'])
+    for k, v in r['frames'].items():
+        assert len(v) == n * N_SLOTS, k
+    assert all(0 <= x <= 1 for x in r['frames']['x']) and set(r['frames']['side']) <= {0, 1}
+    assert len(r['players']) == 10 and r['kills'] and r['utility']
+    k = r['kills'][0]
+    assert r['start_tick'] <= k['tick'] <= r['end_tick'] + 7 * 64 and 0 <= k['x'] <= 1
+    # the victim is dead after the kill and alive at the start
+    i = max(j for j, t in enumerate(r['ticks']) if t <= k['tick'] + 64)
+    assert r['frames']['alive'][i * N_SLOTS + k['victim']] == 0 and r['frames']['alive'][k['victim']] == 1
+    assert len(json.dumps(r)) < 2_000_000
+    with pytest.raises(KeyError):
+        round_replay(tables, 'de_mirage', 999)
+    assert map_payload('de_nuke')['levels'] == [0, 1] and map_payload('de_mirage')['levels'] == [0]

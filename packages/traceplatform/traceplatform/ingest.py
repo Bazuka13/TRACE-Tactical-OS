@@ -19,7 +19,7 @@ DEV_ORG_SLUG = 'dev'
 
 
 def ensure_dev_org(session):
-    """Single default organisation used until accounts arrive (P3)."""
+    """Default organisation for command-line ingest without --org."""
     org = session.scalar(select(Organization).where(Organization.slug == DEV_ORG_SLUG))
     if org is None:
         org = Organization(name='Development', slug=DEV_ORG_SLUG)
@@ -28,7 +28,7 @@ def ensure_dev_org(session):
     return org
 
 
-def register_demo(path, original_name=None, org_id=None):
+def register_demo(path, original_name=None, org_id=None, uploaded_by=None):
     """Store a demo file and queue it for processing.
 
     Returns dict(match_id, job_id, deduplicated). Re-registering the same file (same SHA-256 in the
@@ -51,7 +51,7 @@ def register_demo(path, original_name=None, org_id=None):
         if not storage.exists(key):
             storage.put_file(key, path)
         demo = DemoFile(org_id=org_id, sha256=sha, size_bytes=path.stat().st_size,
-                        original_name=(original_name or path.name)[:255], storage_key=key)
+                        original_name=(original_name or path.name)[:255], storage_key=key, uploaded_by=uploaded_by)
         s.add(demo)
         s.flush()
         match = Match(org_id=org_id, demo_file_id=demo.id, title=Path(demo.original_name).stem[:255])
@@ -59,6 +59,18 @@ def register_demo(path, original_name=None, org_id=None):
         s.flush()
         job = create_job(s, 'ingest_demo', {}, org_id=org_id, match_id=match.id)
         return {'match_id': str(match.id), 'job_id': str(job.id), 'deduplicated': False, 'status': 'pending'}
+
+
+STAGES = ('download', 'parse', 'validate', 'visibility', 'analytics', 'upload', 'save')
+
+
+def _stage(job_id, name):
+    """Record the step a running job is on (shown as progress in the web app)."""
+    from traceplatform.models import Job
+    with session_scope() as s:
+        j = s.get(Job, job_id)
+        if j is not None:
+            j.result = {'stage': name, 'step': STAGES.index(name) + 1, 'steps': len(STAGES)}
 
 
 @handler('ingest_demo')
@@ -79,11 +91,14 @@ def ingest_demo(job_id):
         match_id, store_id = match.id, str(match.id)
         demo_storage_key, original_name = demo.storage_key, demo.original_name
 
+    _stage(job_id, 'download')
     with tempfile.TemporaryDirectory() as tmp:
         local_demo = Path(tmp) / 'demo.dem'
         storage.get_file(demo_storage_key, local_demo)
+        _stage(job_id, 'parse')
         md = parse_demo(local_demo, match_id=store_id)
     md.meta['source_file'] = original_name
+    _stage(job_id, 'validate')
     report = validate_match(md)
     if not report['ok']:
         with session_scope() as s:
@@ -93,6 +108,7 @@ def ingest_demo(job_id):
 
     out_dir = save_match(md, report)
     visibility = 'skipped'
+    _stage(job_id, 'visibility')
     try:  # 3D visibility needs the map's collision mesh; a missing map must not fail the match
         from tracecore.geometry.visibility import match_visibility
         _, vis = match_visibility(md['frames'], md['utility'], md.meta['map_name'])
@@ -101,16 +117,19 @@ def ingest_demo(job_id):
     except Exception as e:  # noqa: BLE001
         visibility = 'failed: %s' % e
     analytics_status = 'ok'
+    _stage(job_id, 'analytics')
     try:  # exact analytics (tracecore.analytics) are written into the store's analytics/ folder
         from tracecore import analytics
         analytics.run(store_id)
     except Exception as e:  # noqa: BLE001
         analytics_status = 'failed: %s' % e
+    _stage(job_id, 'upload')
     keys = upload_dir(storage, out_dir, match_prefix(store_id))
     if not settings.keep_local_store:
         shutil.rmtree(out_dir, ignore_errors=True)
 
     meta, rounds, roster = md.meta, md['rounds'], md['roster']
+    _stage(job_id, 'save')
     with session_scope() as s:
         m = s.get(Match, match_id)
         m.map_name = meta['map_name']

@@ -30,10 +30,15 @@ active = {'n': 0}
 app = FastAPI(title="TRACE API")
 
 from v1 import router as v1_router  # noqa: E402  (platform API: uploads, jobs, matches)
+from accounts import router as accounts_router  # noqa: E402  (sign-in, organisations, members)
+app.include_router(accounts_router)
 app.include_router(v1_router)
+from fastapi.middleware.gzip import GZipMiddleware  # noqa: E402
+app.add_middleware(GZipMiddleware, minimum_size=2048)  # replays and stats compress ~10x
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED if '*' not in ALLOWED else ['*'],
+    allow_credentials='*' not in ALLOWED,  # the session cookie is sent only to listed origins
     allow_methods=['*'],
     allow_headers=['*'],
 )
@@ -773,7 +778,25 @@ app.mount('/videos', StaticFiles(directory=str(VIDEOS_DIR)), name='videos')
 
 # Mount static frontend production build at root if available
 DIST_DIR = ROOT / 'apps' / 'web' / 'dist'
+
+
+class SPAStaticFiles(StaticFiles):
+    """The web app's files; any other page path (/match/<id>, /scouting, ...) gets index.html so the
+    app's router can open it. API paths keep their 404."""
+
+    async def get_response(self, path, scope):
+        from starlette.exceptions import HTTPException as StarletteHTTPException
+        try:
+            resp = await super().get_response(path, scope)
+        except StarletteHTTPException as e:
+            p = path.replace('\\', '/')  # Starlette gives an OS path (backslashes on Windows)
+            if e.status_code != 404 or p.startswith(('api/', 'ws/', 'videos/')) or '.' in p.rsplit('/', 1)[-1]:
+                raise
+            return await super().get_response('index.html', scope)
+        return resp
+
+
 if DIST_DIR.exists():
-    app.mount('/', StaticFiles(directory=str(DIST_DIR), html=True), name='frontend')
+    app.mount('/', SPAStaticFiles(directory=str(DIST_DIR), html=True), name='frontend')
 
 

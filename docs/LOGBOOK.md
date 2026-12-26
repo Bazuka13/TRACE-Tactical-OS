@@ -41,6 +41,11 @@ It lets us compare what we first thought against where we are now.
 | 018 | 2026-12-25 | P1/P2 | CHANGE | P1 + P2 merged into master; Kaggle run 2 = refresh of run 1 with parser 2.1.0 + new series toward 300 maps |
 | 019 | 2026-12-26 | P1d | STAGE-END | Kaggle run 2: corpus 241 maps; 2024 demos failed on a missing field (fixed); bomb-death rule by game build; run 3 set up |
 | 020 | 2026-12-26 | P1d | STAGE-END | Kaggle run 3: 246 maps, 0 failed; corpus 465 maps (P1 target of 300 met); scoreboard check on 466 matches |
+| 021 | 2026-12-26 | P3 | STAGE-START + DECISION | Platform + team app MVP in 4 sub-stages; built-in accounts first (Keycloak later); LLM provider decided at P3d |
+| 022 | 2026-12-26 | P3a | STAGE-END + ISSUE | Accounts, sessions, roles; every v1 endpoint org-scoped; dev Postgres port moved (Windows reserved range) |
+| 023 | 2026-12-26 | P3b | STAGE-START | Team web app: routed React app on API v1, replay from the v2 match store |
+| 024 | 2026-12-26 | P3b | STAGE-END + ISSUE | Team web app live: sign-in, library with live progress, match page, 2D replay, heatmaps, scouting, settings; 202 MB demo ready in 18 s |
+| 025 | 2026-12-26 | Plan | CHANGE | New phase P8 Design & UX overhaul after the functional phases (research-led, no "AI slop"); hardening becomes P9 |
 
 ---
 
@@ -1205,3 +1210,179 @@ local demos during the P1c ingest tests (UUID-named, duplicates of Match03/04/14
 ### 20.4 Next
 P1's corpus criterion is met and P2 holds on the full corpus. Next is P3 (platform + team app MVP, M1 retrained on this
 corpus). The Kaggle setup (notebook + `trace-corpus-manifest` dataset + `RETRY_FAILED`) can add more batches at any time.
+
+---
+
+## Entry 021 — P3 start: platform + team app MVP
+
+**Date:** 2026-12-26  **Type:** STAGE-START + DECISION  **Phase:** P3  **Branch:** `phase3-platform`
+
+### 21.1 Where we start
+- Database schema already has organisations, users, memberships (owner / analyst / player / broadcaster),
+  demo files, matches, rounds, players and jobs, but **no sign-in**: every v1 call runs as a default `dev` organisation.
+- API v1: upload, jobs, matches, stats, heatmap, scouting. The old unversioned API (`services/api/main.py`) still
+  serves the 2D replay over WebSocket with the threat and win-probability models, on the old 17-match data format.
+- Web app: two single files (`App.tsx` 1,829 lines, `VideoHub.tsx` 2,686 lines) talking to the old API.
+- Models: M1 win probability (LightGBM) and the threat/ambush model (CatBoost), trained on the old 17 Mirage matches.
+- Corpus: 465 maps on parser 2.1.0 with exact analytics (Entry 020).
+
+### 21.2 Sub-stages
+| Stage | Scope | Exit check |
+|---|---|---|
+| **P3a** Accounts and org scoping | Users with passwords, sessions, org membership and roles; every v1 endpoint checks the caller's org; member management; CLI for accounts; scouting over the org's matches or the pro corpus | Tests: one org can never see another's matches, roles enforced, login/logout/expiry |
+| **P3b** Team web app | New routed React app (router, data fetching, one design system): sign-in, match library, upload with live status, match page (score, round timeline, players, team stats, heatmaps), scouting page; 2D replay on the v2 match store | A user signs in, uploads a demo and browses the finished match in the browser |
+| **P3c** Models on the new corpus | M1 retrained on the 465-map corpus (time-based split, calibration), threat model on v2 features; win-probability graph and threat moments on the match page; part of the ingest job | M1 beats the old model on held-out matches; graph and moments shown |
+| **P3d** Match summary + MVP check | Rules produce structured findings; an LLM only phrases them (works without one: plain template); old API and old web files removed | **MVP:** upload to full match page in < 3 min |
+
+### 21.3 Decisions
+- **Accounts are built into TRACE first** (email + password, server-side sessions), instead of the plan's default of a
+  self-hosted Keycloak. Reason: the MVP runs as one box and Keycloak is a heavy extra service to run and configure.
+  Passwords are hashed with scrypt (Python standard library); sessions are random tokens stored only as hashes, sent as an
+  httpOnly SameSite cookie or a Bearer header; logins are rate-limited. An OIDC login (Keycloak, Google, Steam) can be added
+  beside it later without changing the org/role model.
+- New accounts: the first account on a fresh install creates its organisation; after that, sign-up is closed unless
+  `TRACE_OPEN_SIGNUP=1`, and owners add members.
+- **LLM provider: decided at P3d.** The summary must also work with no LLM configured (findings in a plain template).
+- The old API and web files stay until P3b's app covers the replay, then they are removed (P3d).
+
+---
+
+## Entry 022 — P3a complete: accounts and organisation scoping
+
+**Date:** 2026-12-26  **Type:** STAGE-END + ISSUE  **Phase:** P3a  **Branch:** `phase3-platform`
+
+### 22.1 Built
+- `traceplatform.auth`: accounts (scrypt password hashes), organisations, members and roles, sessions stored as SHA-256
+  of a random token, expiry (`TRACE_SESSION_DAYS`, 14), revocation (sign-out, password change, disabling an account).
+- Migration `0002_accounts`: `users.password_hash`, `users.is_active`, `auth_sessions`. Checked on SQLite (tests) and on
+  a throwaway Postgres 17 (upgrade, downgrade, upgrade).
+- API (`services/api/accounts.py`, `deps.py`): sign-up (first account on a fresh install, or `TRACE_OPEN_SIGNUP=1`),
+  sign-in/out, `me`, password change, new organisation, members (add existing or new account, change role, remove;
+  the last owner cannot be removed or demoted). Cookie (`httpOnly`, `SameSite=Lax`, `Secure` with
+  `TRACE_COOKIE_SECURE=1`) or Bearer token. Cookie requests that change data from an unknown `Origin` are refused.
+  Sign-in failures are rate-limited (5 per email, 20 per address, 15 min). CORS sends credentials only to listed origins.
+- API v1: every endpoint needs a session and works inside the chosen organisation (`X-Org`, default the first one).
+  Another organisation's match, job or upload answers **404**. Uploads need owner or analyst; members management needs owner.
+- Scouting: `source=org` (this organisation's matches, fetched from object storage when no local copy is kept) or `pro`
+  (the 465-map corpus).
+- CLI: `python -m traceplatform user add | password | disable | enable`, `org`, `ingest --org`.
+- Tests: `tests/test_accounts.py` (isolation between organisations on every match/job endpoint, roles, sign-up rules,
+  expiry, revocation, rate limit, foreign-origin refusal, organisation choice, scouting sources, CLI). **558 passed.**
+
+### 22.2 ISSUE: dev Postgres could not start (port 55432 reserved by Windows)
+After a reboot, Windows (Hyper-V / WinNAT) reserved 55381-55480, which includes the dev Postgres port 55432
+("access forbidden" on bind). The default is now **15432** (`infra/docker-compose.services.yml`, `.env.example`,
+README). A local `.env` written earlier still has 55432 in `POSTGRES_PORT` and `DATABASE_URL` and needs the same change.
+The Postgres container had also been created by the full-stack compose file (no host port); it was recreated from the
+services file with the same `trace_pgdata` volume, so no data is lost.
+
+### 22.3 Not in P3a
+- The old unversioned API (replay WebSocket, video, live feed) has no sign-in yet: it serves only the old local data and
+  is replaced in P3b and removed in P3d.
+- Sign-in with Steam / Google / Keycloak (OIDC), API keys for integrations and invitation emails: later.
+
+---
+
+## Entry 023 — P3b start: team web app
+
+**Date:** 2026-12-26  **Type:** STAGE-START  **Phase:** P3b
+
+### 23.1 Plan
+- **API additions:** map info and radar images (`/api/v1/maps/...`), and a round replay endpoint that sends one round of
+  the v2 match store (positions on the radar, health, weapon, flash, bomb carrier) plus its kills, smokes/molotovs,
+  grenade detonations and bomb events in a compact column layout, gzip-compressed.
+- **Web app (`apps/web`):** React 18 + TypeScript + Vite (kept), React Router for pages, TanStack Query for data
+  (caching, polling while a match is processing). No component library: one small set of TRACE components and design
+  tokens (dark theme, team colours T orange / CT blue).
+- **Pages:** sign-in / first sign-up; match library with drag-and-drop upload, progress and live status; match page
+  (overview with round timeline and team results, players table, rounds, 2D replay, heatmaps); scouting (own matches
+  or pro corpus); settings (members, password, organisations). An organisation switcher in the header.
+- **Routes avoid `/matches`**, which Caddy sends to the old API (`/match/:id` for the match page).
+- The old single-file app moves to `src/legacy/` and stays reachable at `/legacy` until P3c/P3d cover the threat
+  overlay; then it is removed.
+
+### 23.2 Exit check
+A user signs in, uploads a demo, sees it process, and browses the finished match (stats, rounds, replay, heatmap)
+in the browser; one organisation never sees another's matches in the UI.
+
+
+---
+
+## Entry 024 — P3b complete: team web app
+
+**Date:** 2026-12-26  **Type:** STAGE-END + ISSUE  **Phase:** P3b  **Branch:** `phase3-platform`
+
+### 24.1 Built
+- **Web app** (`apps/web/src`): React Router pages and TanStack Query data. `api.ts` (client, types, upload with
+  progress), `auth.tsx` (session, organisation choice), `styles.css` (design tokens, dark theme, T orange / CT blue).
+  - Sign-in / first sign-up; organisation switcher; sign-out.
+  - Matches: drag-and-drop upload with progress, list refreshed every 2 s while something processes (30 s otherwise),
+    processing step shown live.
+  - Match page: overview (round strip, team cards), players (sortable), rounds, 2D replay, heatmaps.
+  - 2D replay on a canvas over the radar: positions interpolated between frames, view direction, health ring, flash,
+    bomb carrier and planted bomb, smokes and fires, flash/HE pops, death markers, kill feed (click to jump), round
+    and bomb clocks, ½-4x speed, keyboard control, upper/lower level, next round prefetched.
+  - Scouting (own matches or pro corpus, team picker with map counts), Settings (members, roles, password, new org).
+  - Fits phone widths (checked at 375 px). The old dashboard moved to `src/legacy/`, served at `/legacy`.
+- **API:** `GET /matches/{id}/rounds/{n}/replay` (`tracecore.analytics.replay`: about 40 KB gzipped per round, built in
+  ~0.1 s; tables read once per match and kept for the last 4), `GET /maps/{map}` and radar images,
+  `GET /scouting/teams`, pro scouting reports cached per corpus size, gzip responses, processing `progress`
+  (`ingest_demo` records its step), times with UTC offset, web app pages opened directly (index.html fallback).
+- **Dependencies:** react-router-dom 7.18.8 (6.x has open advisories: `npm audit` 0 production issues),
+  @tanstack/react-query 5.
+
+### 24.2 Checked in the browser (throwaway SQLite database, local storage)
+Sign-up, sign-in state, upload (a fake file is refused; a real 202 MB demo went from upload to ready in **17.7 s**
+including lines of sight and stats), live progress, overview, players, rounds, replay (Mirage; Nuke lower level from
+a corpus store), heatmaps, pro scouting, settings, second organisation (empty library; the first one's match answers
+"not in this organisation"), switching back. No console errors.
+Tests: replay payload, team-name keys, replay/maps/teams endpoints, direct page links. **562 passed.**
+
+### 24.3 ISSUES found and fixed
+- After sign-up the app stayed on the sign-in page: `queryClient.clear()` detached the signed-in state from its query.
+  Now only other data is dropped.
+- "5 h ago" on a new upload: SQLite returns naive UTC times; the API now always sends the offset.
+- Team names differ between events ("Team Vitality" / "Vitality", "NAVI" / "Natus Vincere", "Virtus.pro" /
+  "VirtusPro"...): 104 spellings in the corpus. `scouting.team_key` merges them (case, punctuation, Team/The,
+  Esports/Gaming/Clan/Team, a short alias table) into 78 teams. A part of a name ("vita") only matches when no
+  team has exactly that key, so "G2" no longer pulls in the academy team G2 Ares.
+- The replay endpoint first copied a whole store into `data/matches` when no local copy was kept; it now reads
+  tables like the stats endpoint does.
+
+### 24.4 ISSUE (open): Match07 starts after a restart
+In `Match07_virtus-pro-vs-xmeta-m1-mirage` round 1 is not a pistol round (T equipment $17.9k) and the second-half
+pistol is round 12, so the sides switch after 11 rounds and analytics call round 1 a pistol. The demo most likely
+begins after a restart or backup restore. To check in parser work: how the match start is cut on demos like this.
+
+### 24.5 Next: P3c
+M1 retrained on the corpus, threat model on v2 features, win-probability graph on the match page.
+
+
+---
+
+## Entry 025 — Plan change: a dedicated design and UX phase
+
+**Date:** 2026-12-26  **Type:** CHANGE  **Phase:** plan (before merging P3a-P3b)
+
+**Why:** the owner wants the website and app to look distinctive and polished, and explicitly not like a
+generic AI-generated site (purple gradients, glows, decorative animations). Doing that well needs research
+and a stable product to design for.
+
+**Change (`docs/TRACE_PLATFORM_PLAN.md` §10.1 and §11):**
+- New **P8 — Design & UX overhaul**, after P3-P7 work end to end. "Hardening & scale" moves from P8 to **P9**
+  (the phase table in entry 002 shows the old numbering).
+- Until P8 the frontend stays functional: clear, consistent and usable, with no visual polish work. The P3b
+  app is that functional version.
+- P8 starts with research: Framer, Awwwards, Godly, Mobbin/Refero, product sites (Linear, Vercel, Stripe,
+  Raycast...), data and editorial graphics, esports products and broadcast graphics. Each reference gets
+  notes on what works and why. The output is a moodboard plus two or three written directions, and the
+  owner picks one.
+- Written rules for what TRACE will not use (AI-style gradients, gradient text, glow blobs, default
+  glassmorphism, generic heroes and feature-card grids, emoji icons, unedited component-library looks,
+  decorative or scroll-jacking animation). Written rules for what it will use: an identity taken from the
+  game (radar, callouts, broadcast language), typography-led layouts, a restrained palette where team and
+  threat colours are the strong colours, and short interruptible motion that explains state changes, with
+  `prefers-reduced-motion` respected. Also Nielsen heuristics, designed empty, loading and error states,
+  keyboard-first analysis and WCAG 2.2 AA.
+- Deliverables: design system and Storybook, website and every workspace redesigned, visual regression tests.
+- Exit check: the owner approves, 3-5 real users finish key tasks unaided, Lighthouse accessibility 95+.

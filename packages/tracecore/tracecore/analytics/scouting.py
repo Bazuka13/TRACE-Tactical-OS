@@ -6,6 +6,7 @@ CT setups (where the five players stand SETUP_AT_S seconds in), AWP spots, the t
 utility on T side, and per-player numbers with a heuristic role. Roles here are simple rules;
 the learned role model is M7 (P4).
 """
+import re
 from collections import Counter
 
 import numpy as np
@@ -34,21 +35,54 @@ def _usable_matches():
     return ids
 
 
-def find_team(name, map_name=None):
-    """[(match_id, team_id, meta)] for matches where a team name equals or contains `name`."""
-    q = name.strip().lower()
-    out = []
-    for m in _usable_matches():
+# Spellings of one team across tournaments ("Team Vitality" / "Vitality", "Virtus.pro" / "VirtusPro",
+# "NAVI" / "Natus Vincere") share one key. Academy teams ("G2 Ares") keep their own.
+_PREFIXES = ('team', 'the')
+_SUFFIXES = ('esports', 'esport', 'gaming', 'clan', 'team')
+TEAM_ALIASES = {
+    'navi': 'natusvincere',
+    'themongolz': 'mongolz',
+    'bb': 'betboom',
+    'nip': 'ninjasinpyjamas',
+    'mnglz': 'mongolz',
+    'pvision': 'parivision',
+    '100thievesroobet': '100thieves',
+    'imperialsportsbet': 'imperial',
+}
+
+
+def team_key(name):
+    """Normalised team name: case, punctuation, 'Team'/'The' prefixes, 'Esports'/'Gaming'/'Clan'/'Team' suffixes
+    and known short names do not matter."""
+    words = [w for w in re.split(r'[^a-z0-9]+', str(name).lower()) if w]
+    if len(words) > 1 and words[0] in _PREFIXES:
+        words = words[1:]
+    if len(words) > 1 and words[-1] in _SUFFIXES:
+        words = words[:-1]
+    key = ''.join(words)
+    return TEAM_ALIASES.get(key, key)
+
+
+def find_team(name, map_name=None, match_ids=None):
+    """[(match_id, team_id, meta)] for matches of the team called `name` (any spelling with the same
+    team_key). Only when no team has that key does a part of the name match ("vita" -> Vitality).
+    `match_ids` limits the search (e.g. to one organisation's matches); default: every stored match."""
+    q = team_key(name)
+    exact, part = [], []
+    for m in (_usable_matches() if match_ids is None else match_ids):
+        if not (store.match_dir(m) / 'meta.json').exists():
+            continue
         meta = store.load_meta(m)
         if map_name and meta.get('map_name') != map_name:
             continue
-        teams = {int(k): str(v) for k, v in meta.get('teams', {}).items()}
-        exact = [t for t, n in teams.items() if n.lower() == q]
-        part = [t for t, n in teams.items() if q and q in n.lower()]
-        hit = exact or part
-        if len(hit) == 1:
-            out.append((m, hit[0], meta))
-    return out
+        keys = {int(k): team_key(v) for k, v in meta.get('teams', {}).items()}
+        e = [t for t, k in keys.items() if k == q]
+        p = [t for t, k in keys.items() if q and q in k]
+        if len(e) == 1:
+            exact.append((m, e[0], meta))
+        elif len(p) == 1:
+            part.append((m, p[0], meta))
+    return exact or part
 
 
 def _setup_label(places):
@@ -183,8 +217,33 @@ def _players(p, lurk, ct_pos):
                 't_entry_rate', 't_spacing', 'ct_spots', 'role']].to_dict('records')
 
 
-def report(team, map_name=None):
-    games = find_team(team, map_name)
+def corpus_matches():
+    """Match ids of the pro corpus (imported bundles and local demos in the corpus manifest), duplicates left out."""
+    from tracecore.corpus import manifest as M
+    df = M.load(M.MANIFEST)
+    ok = df[(df.valid == 'True') & (df.duplicate_of == '') & (df.match_id != '')]
+    return [m for m in ok.match_id if (store.match_dir(m) / 'meta.json').exists()]
+
+
+def team_names(match_ids):
+    """[{'team', 'matches', 'maps': {map: n}}] of every team in these matches (spellings merged by
+    team_key, shown with the most used one), most matches first."""
+    count, maps, spell = Counter(), {}, {}
+    for m in match_ids:
+        if not (store.match_dir(m) / 'meta.json').exists():
+            continue
+        meta = store.load_meta(m)
+        names = {team_key(v): str(v) for v in meta.get('teams', {}).values() if v}
+        for k, n in names.items():
+            count[k] += 1
+            maps.setdefault(k, Counter())[meta.get('map_name')] += 1
+            spell.setdefault(k, Counter())[n] += 1
+    return [{'team': spell[k].most_common(1)[0][0], 'matches': c, 'maps': dict(maps[k].most_common())}
+            for k, c in count.most_common()]
+
+
+def report(team, map_name=None, match_ids=None):
+    games = find_team(team, map_name, match_ids)
     names = Counter(meta['teams'][str(tm)] for _, tm, meta in games)
     rep = {'query': team, 'team': names.most_common(1)[0][0] if names else None, 'matches': len(games), 'maps': []}
     by_map = {}
