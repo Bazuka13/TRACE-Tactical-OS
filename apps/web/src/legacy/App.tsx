@@ -1,3 +1,4 @@
+import './legacy.css';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { VideoHub } from './VideoHub';
 

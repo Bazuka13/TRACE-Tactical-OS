@@ -107,3 +107,37 @@ def test_real_demo_ingest_end_to_end():
     hm = c.get('/api/v1/matches/%s/heatmap?side=1&phase=early&bins=32' % r['match_id'])
     assert hm.status_code == 200 and hm.json()['frames'] > 0 and len(hm.json()['levels']['0']) == 32
     assert c.get('/api/v1/matches/%s/heatmap?phase=nope' % r['match_id']).status_code == 422
+
+    # match detail: times carry their UTC offset; nothing in progress once ready
+    d = c.get('/api/v1/matches/%s' % r['match_id']).json()
+    assert d['progress'] is None and d['created_at'].endswith('+00:00')
+    # 2D replay of one round, read from object storage
+    rp = c.get('/api/v1/matches/%s/rounds/2/replay' % r['match_id'])
+    assert rp.status_code == 200, rp.text
+    rb = rp.json()
+    assert rb['round'] == 2 and len(rb['frames']['x']) == 10 * len(rb['ticks']) and rb['map'] == 'de_mirage'
+    assert c.get('/api/v1/matches/%s/rounds/99/replay' % r['match_id']).status_code == 404
+    # radar info and image (public game data)
+    import main
+    from fastapi.testclient import TestClient
+    assert TestClient(main.app).get('/api/v1/maps/de_mirage').json()['levels'] == [0]
+    assert TestClient(main.app).get('/api/v1/maps/de_nope').status_code == 404
+    img = TestClient(main.app).get('/api/v1/maps/de_mirage/radar/0')
+    assert img.status_code in (200, 404) and (img.status_code == 404 or img.content[:4] == b'\x89PNG')
+    # teams that can be scouted in this organisation
+    teams = c.get('/api/v1/scouting/teams?source=org').json()['teams']
+    assert {t['team'] for t in teams} >= {d['teams'][0], d['teams'][1]}
+
+
+def test_web_app_pages_open_directly():
+    """/match/<id> and other app pages get the web app's index.html; API paths keep their 404."""
+    import main
+    from fastapi.testclient import TestClient
+    if not main.DIST_DIR.exists():
+        pytest.skip('web app not built')
+    c = TestClient(main.app)
+    for path in ('/', '/match/0b1c', '/match/0b1c/replay', '/scouting'):
+        r = c.get(path)
+        assert r.status_code == 200 and '<div id="root">' in r.text, path
+    assert c.get('/api/v1/no-such-endpoint').status_code == 404
+    assert c.get('/assets/no-such-file.js').status_code == 404

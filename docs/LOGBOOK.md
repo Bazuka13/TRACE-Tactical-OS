@@ -43,6 +43,8 @@ It lets us compare what we first thought against where we are now.
 | 020 | 2026-12-26 | P1d | STAGE-END | Kaggle run 3: 246 maps, 0 failed; corpus 465 maps (P1 target of 300 met); scoreboard check on 466 matches |
 | 021 | 2026-12-26 | P3 | STAGE-START + DECISION | Platform + team app MVP in 4 sub-stages; built-in accounts first (Keycloak later); LLM provider decided at P3d |
 | 022 | 2026-12-26 | P3a | STAGE-END + ISSUE | Accounts, sessions, roles; every v1 endpoint org-scoped; dev Postgres port moved (Windows reserved range) |
+| 023 | 2026-12-26 | P3b | STAGE-START | Team web app: routed React app on API v1, replay from the v2 match store |
+| 024 | 2026-12-26 | P3b | STAGE-END + ISSUE | Team web app live: sign-in, library with live progress, match page, 2D replay, heatmaps, scouting, settings; 202 MB demo ready in 18 s |
 
 ---
 
@@ -1277,3 +1279,79 @@ services file with the same `trace_pgdata` volume, so no data is lost.
 - The old unversioned API (replay WebSocket, video, live feed) has no sign-in yet: it serves only the old local data and
   is replaced in P3b and removed in P3d.
 - Sign-in with Steam / Google / Keycloak (OIDC), API keys for integrations and invitation emails: later.
+
+---
+
+## Entry 023 — P3b start: team web app
+
+**Date:** 2026-12-26  **Type:** STAGE-START  **Phase:** P3b
+
+### 23.1 Plan
+- **API additions:** map info and radar images (`/api/v1/maps/...`), and a round replay endpoint that sends one round of
+  the v2 match store (positions on the radar, health, weapon, flash, bomb carrier) plus its kills, smokes/molotovs,
+  grenade detonations and bomb events in a compact column layout, gzip-compressed.
+- **Web app (`apps/web`):** React 18 + TypeScript + Vite (kept), React Router for pages, TanStack Query for data
+  (caching, polling while a match is processing). No component library: one small set of TRACE components and design
+  tokens (dark theme, team colours T orange / CT blue).
+- **Pages:** sign-in / first sign-up; match library with drag-and-drop upload, progress and live status; match page
+  (overview with round timeline and team results, players table, rounds, 2D replay, heatmaps); scouting (own matches
+  or pro corpus); settings (members, password, organisations). An organisation switcher in the header.
+- **Routes avoid `/matches`**, which Caddy sends to the old API (`/match/:id` for the match page).
+- The old single-file app moves to `src/legacy/` and stays reachable at `/legacy` until P3c/P3d cover the threat
+  overlay; then it is removed.
+
+### 23.2 Exit check
+A user signs in, uploads a demo, sees it process, and browses the finished match (stats, rounds, replay, heatmap)
+in the browser; one organisation never sees another's matches in the UI.
+
+
+---
+
+## Entry 024 — P3b complete: team web app
+
+**Date:** 2026-12-26  **Type:** STAGE-END + ISSUE  **Phase:** P3b  **Branch:** `phase3-platform`
+
+### 24.1 Built
+- **Web app** (`apps/web/src`): React Router pages and TanStack Query data. `api.ts` (client, types, upload with
+  progress), `auth.tsx` (session, organisation choice), `styles.css` (design tokens, dark theme, T orange / CT blue).
+  - Sign-in / first sign-up; organisation switcher; sign-out.
+  - Matches: drag-and-drop upload with progress, list refreshed every 2 s while something processes (30 s otherwise),
+    processing step shown live.
+  - Match page: overview (round strip, team cards), players (sortable), rounds, 2D replay, heatmaps.
+  - 2D replay on a canvas over the radar: positions interpolated between frames, view direction, health ring, flash,
+    bomb carrier and planted bomb, smokes and fires, flash/HE pops, death markers, kill feed (click to jump), round
+    and bomb clocks, ½-4x speed, keyboard control, upper/lower level, next round prefetched.
+  - Scouting (own matches or pro corpus, team picker with map counts), Settings (members, roles, password, new org).
+  - Fits phone widths (checked at 375 px). The old dashboard moved to `src/legacy/`, served at `/legacy`.
+- **API:** `GET /matches/{id}/rounds/{n}/replay` (`tracecore.analytics.replay`: about 40 KB gzipped per round, built in
+  ~0.1 s; tables read once per match and kept for the last 4), `GET /maps/{map}` and radar images,
+  `GET /scouting/teams`, pro scouting reports cached per corpus size, gzip responses, processing `progress`
+  (`ingest_demo` records its step), times with UTC offset, web app pages opened directly (index.html fallback).
+- **Dependencies:** react-router-dom 7.18.8 (6.x has open advisories: `npm audit` 0 production issues),
+  @tanstack/react-query 5.
+
+### 24.2 Checked in the browser (throwaway SQLite database, local storage)
+Sign-up, sign-in state, upload (a fake file is refused; a real 202 MB demo went from upload to ready in **17.7 s**
+including lines of sight and stats), live progress, overview, players, rounds, replay (Mirage; Nuke lower level from
+a corpus store), heatmaps, pro scouting, settings, second organisation (empty library; the first one's match answers
+"not in this organisation"), switching back. No console errors.
+Tests: replay payload, team-name keys, replay/maps/teams endpoints, direct page links. **562 passed.**
+
+### 24.3 ISSUES found and fixed
+- After sign-up the app stayed on the sign-in page: `queryClient.clear()` detached the signed-in state from its query.
+  Now only other data is dropped.
+- "5 h ago" on a new upload: SQLite returns naive UTC times; the API now always sends the offset.
+- Team names differ between events ("Team Vitality" / "Vitality", "NAVI" / "Natus Vincere", "Virtus.pro" /
+  "VirtusPro"...): 104 spellings in the corpus. `scouting.team_key` merges them (case, punctuation, Team/The,
+  Esports/Gaming/Clan/Team, a short alias table) into 78 teams. A part of a name ("vita") only matches when no
+  team has exactly that key, so "G2" no longer pulls in the academy team G2 Ares.
+- The replay endpoint first copied a whole store into `data/matches` when no local copy was kept; it now reads
+  tables like the stats endpoint does.
+
+### 24.4 ISSUE (open): Match07 starts after a restart
+In `Match07_virtus-pro-vs-xmeta-m1-mirage` round 1 is not a pistol round (T equipment $17.9k) and the second-half
+pistol is round 12, so the sides switch after 11 rounds and analytics call round 1 a pistol. The demo most likely
+begins after a restart or backup restore. To check in parser work: how the match start is cut on demos like this.
+
+### 24.5 Next: P3c
+M1 retrained on the corpus, threat model on v2 features, win-probability graph on the match page.

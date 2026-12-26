@@ -8,6 +8,8 @@ import asyncio
 import re
 import tempfile
 import uuid
+from datetime import timezone
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -28,10 +30,33 @@ def _uuid(value, what):
         raise HTTPException(404, '%s not found' % what)
 
 
-def match_summary(m):
+def _iso(dt):
+    """ISO time with its UTC offset (SQLite hands back naive datetimes that are UTC)."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat()
+
+
+def match_summary(m, progress=None):
     return {'id': str(m.id), 'status': m.status, 'title': m.title, 'map': m.map_name,
             'teams': [m.team0_name, m.team1_name], 'score': [m.score0, m.score1],
-            'rounds': m.n_rounds, 'error': m.error, 'created_at': m.created_at.isoformat()}
+            'rounds': m.n_rounds, 'error': m.error, 'created_at': _iso(m.created_at),
+            'progress': progress}
+
+
+def _progress(s, matches):
+    """{match_id: {'stage', 'step', 'steps'}} from the latest job of each match still being processed."""
+    ids = [m.id for m in matches if m.status in ('pending', 'processing')]
+    if not ids:
+        return {}
+    out = {}
+    for j in s.scalars(select(Job).where(Job.match_id.in_(ids)).order_by(Job.created_at)):
+        r = j.result if isinstance(j.result, dict) else {}
+        out[j.match_id] = {'stage': r.get('stage') or j.status, 'step': r.get('step', 0), 'steps': r.get('steps', 7),
+                           'job_status': j.status}
+    return out
 
 
 @router.post('/demos', status_code=202)
@@ -85,9 +110,7 @@ def get_job(job_id: str, ctx: Ctx = Depends(org_ctx('view'))):
             raise HTTPException(404, 'job not found')
         return {'id': str(j.id), 'kind': j.kind, 'status': j.status, 'attempts': j.attempts,
                 'match_id': str(j.match_id) if j.match_id else None, 'result': j.result, 'error': j.error,
-                'created_at': j.created_at.isoformat(),
-                'started_at': j.started_at.isoformat() if j.started_at else None,
-                'finished_at': j.finished_at.isoformat() if j.finished_at else None}
+                'created_at': _iso(j.created_at), 'started_at': _iso(j.started_at), 'finished_at': _iso(j.finished_at)}
 
 
 @router.get('/matches')
@@ -97,7 +120,9 @@ def list_matches(status: str | None = None, limit: int = 100, ctx: Ctx = Depends
              .order_by(Match.created_at.desc()).limit(max(1, min(limit, 500))))
         if status:
             q = q.where(Match.status == status)
-        return {'matches': [match_summary(m) for m in s.scalars(q)]}
+        ms = list(s.scalars(q))
+        prog = _progress(s, ms)
+        return {'matches': [match_summary(m, prog.get(m.id)) for m in ms]}
 
 
 def _org_match(s, match_id, ctx):
@@ -184,12 +209,120 @@ def match_heatmap(match_id: str, side: int | None = None, slot: int | None = Non
             'levels': {str(lv): spatial.to_grid(cells, bins, lv).astype(int).tolist() for lv in levels}}
 
 
+REPLAY_TABLES = ('frames', 'rounds', 'roster', 'kills', 'utility', 'grenades', 'bomb')
+REPLAY_REQUIRED = {'frames', 'rounds', 'roster'}
+
+
+@lru_cache(maxsize=4)
+def _replay_tables(match_id, store_prefix, parser_version):
+    """The tables a replay needs, kept for the last few matches (stepping through rounds reads them once).
+    Read like the stats: the local store when kept, else object storage; nothing is left on disk."""
+    m = Match(id=uuid.UUID(match_id), store_prefix=store_prefix)
+    tables = {}
+    for t in REPLAY_TABLES:
+        try:
+            tables[t] = _store_table(m, t + '.parquet')
+        except HTTPException:
+            if t in REPLAY_REQUIRED:
+                raise HTTPException(404, 'replay data not available for this match')
+    return tables
+
+
+@router.get('/matches/{match_id}/rounds/{round_num}/replay')
+def round_replay(match_id: str, round_num: int, ctx: Ctx = Depends(org_ctx('view'))):
+    """One round for the 2D replay: radar positions and state of the 10 players every frame, plus kills,
+    smokes/molotovs, flash/HE detonations and bomb events (see tracecore.analytics.replay)."""
+    from tracecore.analytics.replay import round_replay as build
+    with session_scope() as s:
+        m = _ready_match(s, match_id, ctx)
+        key = (str(m.id), m.store_prefix, m.parser_version)
+        map_name = m.map_name
+    try:
+        return build(_replay_tables(*key), map_name, round_num)
+    except KeyError:
+        raise HTTPException(404, 'round not found')
+
+
+MAP_NAME = re.compile(r'^[a-z0-9_]{2,40}$')
+
+
+def _map_or_404(map_name):
+    from tracecore.geometry import maps
+    if not MAP_NAME.match(map_name) or map_name not in maps.registry():
+        raise HTTPException(404, 'unknown map')
+    return map_name
+
+
+@router.get('/maps/{map_name}')
+def map_info(map_name: str):
+    """Radar transform and levels of a map (public game data: no sign-in needed)."""
+    from tracecore.analytics.replay import map_payload
+    p = map_payload(_map_or_404(map_name))
+    p['radars'] = ['/api/v1/maps/%s/radar/%d' % (map_name, lv) for lv in p['levels']]
+    return p
+
+
+@router.get('/maps/{map_name}/radar/{level}')
+def map_radar(map_name: str, level: int):
+    """The map's radar image (level 1 = lower radar of a two-level map)."""
+    from fastapi.responses import FileResponse
+    from tracecore.geometry import assets
+    _map_or_404(map_name)
+    if level not in (0, 1):
+        raise HTTPException(404, 'unknown level')
+    try:
+        p = assets.radar_path(map_name, lower=level == 1)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(404, 'no radar for this level')
+    if not p.exists():
+        raise HTTPException(404, 'radar not downloaded (python -m tracecore.geometry fetch)')
+    return FileResponse(p, media_type='image/png', headers={'Cache-Control': 'public, max-age=604800'})
+
+
+@lru_cache(maxsize=1)
+def _pro_teams(n_matches):
+    from tracecore.analytics import scouting
+    return scouting.team_names(scouting.corpus_matches())
+
+
+@lru_cache(maxsize=64)
+def _pro_report(team, map_name, n_matches):
+    """The pro corpus changes only when bundles are imported, so reports are kept per corpus size."""
+    from tracecore.analytics import scouting
+    return scouting.report(team, map_name=map_name, match_ids=scouting.corpus_matches())
+
+
+@router.get('/scouting/teams')
+def scouting_teams(source: str = 'org', ctx: Ctx = Depends(org_ctx('view'))):
+    """Teams that can be scouted, with how many matches (and on which maps) each has."""
+    from collections import Counter
+    from tracecore.analytics import scouting
+    if source == 'pro':
+        return {'source': source, 'teams': _pro_teams(len(scouting.corpus_matches()))}
+    if source != 'org':
+        raise HTTPException(422, 'source must be org or pro')
+    count, maps = Counter(), {}
+    with session_scope() as s:
+        for m in s.scalars(select(Match).where(Match.org_id == ctx.org_id, Match.status == 'ready')):
+            for n in {m.team0_name, m.team1_name} - {None, ''}:
+                count[n] += 1
+                maps.setdefault(n, Counter())[m.map_name] += 1
+    return {'source': source, 'teams': [{'team': n, 'matches': c, 'maps': dict(maps[n].most_common())}
+                                        for n, c in count.most_common()]}
+
+
 @router.get('/scouting')
 def scouting_report(team: str, map: str | None = None, source: str = 'org', ctx: Ctx = Depends(org_ctx('view'))):
     """Scouting report for a team: across this organisation's matches (`source=org`) or the pro corpus (`pro`)."""
     from tracecore.analytics import scouting
     if not team.strip():
         raise HTTPException(422, 'team is required')
+    if source == 'pro':
+        rep = dict(_pro_report(team.strip().lower(), map, len(scouting.corpus_matches())))
+        if not rep['matches']:
+            raise HTTPException(404, 'no matches for this team')
+        rep['source'] = source
+        return rep
     if source == 'org':
         with session_scope() as s:
             ms = list(s.scalars(select(Match).where(Match.org_id == ctx.org_id, Match.status == 'ready')))
@@ -200,8 +333,6 @@ def scouting_report(team: str, map: str | None = None, source: str = 'org', ctx:
                     ids.append(str(m.id))
                 except Exception:  # noqa: BLE001  (a match whose files are gone is left out)
                     continue
-    elif source == 'pro':
-        ids = scouting.corpus_matches()
     else:
         raise HTTPException(422, 'source must be org or pro')
     rep = scouting.report(team, map_name=map, match_ids=ids)
@@ -215,7 +346,7 @@ def scouting_report(team: str, map: str | None = None, source: str = 'org', ctx:
 def get_match(match_id: str, ctx: Ctx = Depends(org_ctx('view'))):
     with session_scope() as s:
         m = _org_match(s, match_id, ctx)
-        out = match_summary(m)
+        out = match_summary(m, _progress(s, [m]).get(m.id))
         out.update({
             'parser_version': m.parser_version,
             'validation': {'ok': m.validation_ok, 'warnings': (m.validation or {}).get('warnings', [])},

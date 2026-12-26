@@ -132,8 +132,26 @@ Run the API and the web app:
 
 ```bash
 uvicorn main:app --app-dir services/api --port 8000
-cd apps/web && npm install && npm run dev  # http://localhost:5173
+cd apps/web && npm install && npm run dev  # http://localhost:5173 (proxies /api to :8000)
 ```
+
+### Web app (`apps/web`)
+
+React 18 + TypeScript + Vite, React Router and TanStack Query. Sign in (the first account creates the
+organisation), then:
+
+- **Matches**: drag-and-drop `.dem` upload with progress; each demo shows its processing step live
+  (reading the demo, lines of sight, stats, ...) and opens when ready.
+- **Match page**: overview (round-by-round strip, team results by side, pistols, plants, retakes, buys),
+  players table (sortable), rounds table, **2D replay** (any round: players with view direction, health,
+  weapon, flashes, bomb, smokes and fires, grenade pops, kill feed; ½-4x speed, upper/lower level on
+  two-level maps; space / arrow keys) and **heatmaps** (by side, player, part of the round, level).
+- **Scouting**: a team's tendencies from this organisation's matches or the pro corpus (team names are
+  matched across spellings, e.g. "Team Vitality" / "Vitality", "NAVI" / "Natus Vincere").
+- **Settings**: members and roles (owners), password, new organisation; an organisation switcher sits in
+  the header when you belong to several.
+
+The previous single-page radar dashboard is kept at `/legacy` until P3c/P3d replace its threat overlay.
 
 ### Configuration (environment variables)
 | Variable | Default | Meaning |
@@ -200,7 +218,13 @@ token is returned by sign-in). With several organisations, pick one with the `X-
 | `GET` | `/api/v1/matches/{id}` | match detail: teams, score, players, round results, validation |
 | `GET` | `/api/v1/matches/{id}/stats` | exact analytics: players, team results, rounds |
 | `GET` | `/api/v1/matches/{id}/heatmap` | position heatmap grid (`side`, `slot`, `phase`, `bins`) |
+| `GET` | `/api/v1/matches/{id}/rounds/{n}/replay` | one round for the 2D replay (radar positions and state of the 10 players every frame, kills, utility, bomb) |
+| `GET` | `/api/v1/scouting/teams?source=` | teams that can be scouted, with their maps |
 | `GET` | `/api/v1/scouting?team=&map=&source=` | scouting report: `source=org` (this organisation's matches) or `pro` (the pro corpus) |
+| `GET` | `/api/v1/maps/{map}` and `/maps/{map}/radar/{level}` | radar transform and image (no sign-in needed) |
+
+While a match is processed, `GET /matches` and `/matches/{id}` include `progress`
+(`stage`, `step`, `steps`: download, parse, validate, visibility, analytics, upload, save).
 
 ## Deployment (single server)
 
