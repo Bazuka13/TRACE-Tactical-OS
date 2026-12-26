@@ -45,6 +45,7 @@ It lets us compare what we first thought against where we are now.
 | 022 | 2026-12-26 | P3a | STAGE-END + ISSUE | Accounts, sessions, roles; every v1 endpoint org-scoped; dev Postgres port moved (Windows reserved range) |
 | 023 | 2026-12-26 | P3b | STAGE-START | Team web app: routed React app on API v1, replay from the v2 match store |
 | 024 | 2026-12-26 | P3b | STAGE-END + ISSUE | Team web app live: sign-in, library with live progress, match page, 2D replay, heatmaps, scouting, settings; 202 MB demo ready in 18 s |
+| 025 | 2026-12-26 | Plan | CHANGE | New phase P8 Design & UX overhaul after the functional phases (research-led, no "AI slop"); hardening becomes P9 |
 
 ---
 
@@ -1355,3 +1356,33 @@ begins after a restart or backup restore. To check in parser work: how the match
 
 ### 24.5 Next: P3c
 M1 retrained on the corpus, threat model on v2 features, win-probability graph on the match page.
+
+
+---
+
+## Entry 025 — Plan change: a dedicated design and UX phase
+
+**Date:** 2026-12-26  **Type:** CHANGE  **Phase:** plan (before merging P3a-P3b)
+
+**Why:** the owner wants the website and app to look distinctive and polished, and explicitly not like a
+generic AI-generated site (purple gradients, glows, decorative animations). Doing that well needs research
+and a stable product to design for.
+
+**Change (`docs/TRACE_PLATFORM_PLAN.md` §10.1 and §11):**
+- New **P8 — Design & UX overhaul**, after P3-P7 work end to end. "Hardening & scale" moves from P8 to **P9**
+  (the phase table in entry 002 shows the old numbering).
+- Until P8 the frontend stays functional: clear, consistent and usable, with no visual polish work. The P3b
+  app is that functional version.
+- P8 starts with research: Framer, Awwwards, Godly, Mobbin/Refero, product sites (Linear, Vercel, Stripe,
+  Raycast...), data and editorial graphics, esports products and broadcast graphics. Each reference gets
+  notes on what works and why. The output is a moodboard plus two or three written directions, and the
+  owner picks one.
+- Written rules for what TRACE will not use (AI-style gradients, gradient text, glow blobs, default
+  glassmorphism, generic heroes and feature-card grids, emoji icons, unedited component-library looks,
+  decorative or scroll-jacking animation). Written rules for what it will use: an identity taken from the
+  game (radar, callouts, broadcast language), typography-led layouts, a restrained palette where team and
+  threat colours are the strong colours, and short interruptible motion that explains state changes, with
+  `prefers-reduced-motion` respected. Also Nielsen heuristics, designed empty, loading and error states,
+  keyboard-first analysis and WCAG 2.2 AA.
+- Deliverables: design system and Storybook, website and every workspace redesigned, visual regression tests.
+- Exit check: the owner approves, 3-5 real users finish key tasks unaided, Lighthouse accessibility 95+.
