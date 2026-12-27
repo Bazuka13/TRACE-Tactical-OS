@@ -89,7 +89,37 @@ python -m tracecore.geometry evaluate     # line of sight vs the game's own spot
 - **Callouts:** `tracecore.geometry.callouts.places(map, xs, ys, zs)` names any position
   (92–99% agreement with the game on held-out matches, depending on the map).
 
-## How it works
+## Models
+
+```bash
+python -m tracecore.models winprob train   # round win probability -> models/winprob_v2/
+python -m tracecore.models threat train    # player death risk (next 5 s) -> models/threat_v2/
+python -m tracecore.models threat report   # the saved evaluation (test metrics, by map and round phase)
+```
+
+Both are trained on the 465-map pro corpus with a **time-based split by game build**: builds below 14141
+train (325 maps), 14141-14164 validate (38 maps, early stopping and choices), 14165 and newer are the
+test set (102 maps), which is only reported, never tuned on. Calibration is added only when it helps on
+validation maps it was not fitted on; for both models it did not, so the raw LightGBM output is used.
+
+| Model | Predicts | Test result (newest builds) | Baseline on the same test |
+|---|---|---|---|
+| `winprob` | P(T wins the round), every frame | log-loss 0.455, Brier 0.154, ECE 0.013, AUC 0.855 | players-alive table: log-loss 0.519, AUC 0.784 |
+| `threat` | P(player dies in the next 5 s), every living player every frame | log-loss 0.124, ECE 0.001, PR-AUC 0.370; top 5% alerts right 37.5% of the time | logistic: PR-AUC 0.197, 23.6%; base rate 4.6% |
+
+- **Win probability** (`tracecore.models.winprob`): players alive, health, armour and helmets,
+  equipment value, defuse kits, time left (round clock or bomb timer), bomb site and the distance of
+  each side's nearest player to the planted bomb, map. Monotone: more players, health or equipment can
+  never lower a side's chance. New matches get the series during processing; the match page shows it
+  per round and over the whole match, with the kills that moved it most.
+- **Threat** (`tracecore.models.threat`): the player's health, armour, weapons, movement and recent
+  damage, both teams' state, time and bomb, plus 3D sight lines (enemies with a clear line, enemies
+  with the player in view, enemies the player cannot see but who see them, the game's spotting) and
+  3D distances. The replay draws it as red rings; the match page lists deaths with low risk one second
+  before (caught off guard).
+- Older models (`models/win_*`, `models/ambush_*`, `ml/`) belong to the legacy dashboard below.
+
+## How it works (legacy dashboard)
 
 ```
 .dem demo ─► tracecore.ingest ─► ticks (10.67 Hz, 10 players) + smokes / damage / rounds
@@ -218,7 +248,9 @@ token is returned by sign-in). With several organisations, pick one with the `X-
 | `GET` | `/api/v1/matches/{id}` | match detail: teams, score, players, round results, validation |
 | `GET` | `/api/v1/matches/{id}/stats` | exact analytics: players, team results, rounds |
 | `GET` | `/api/v1/matches/{id}/heatmap` | position heatmap grid (`side`, `slot`, `phase`, `bins`) |
-| `GET` | `/api/v1/matches/{id}/rounds/{n}/replay` | one round for the 2D replay (radar positions and state of the 10 players every frame, kills, utility, bomb) |
+| `GET` | `/api/v1/matches/{id}/rounds/{n}/replay` | one round for the 2D replay (radar positions and state of the 10 players every frame, kills, utility, bomb; `frames.risk` = each player's death risk when the threat model is installed) |
+| `GET` | `/api/v1/matches/{id}/winprob` | T win probability through every round (about two points a second) and the kills that moved it most |
+| `GET` | `/api/v1/matches/{id}/threat` | every death with the risk the threat model gave one second before; per player average risk and deaths not seen coming |
 | `GET` | `/api/v1/scouting/teams?source=` | teams that can be scouted, with their maps |
 | `GET` | `/api/v1/scouting?team=&map=&source=` | scouting report: `source=org` (this organisation's matches) or `pro` (the pro corpus) |
 | `GET` | `/api/v1/maps/{map}` and `/maps/{map}/radar/{level}` | radar transform and image (no sign-in needed) |

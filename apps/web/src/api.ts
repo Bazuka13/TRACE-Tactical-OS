@@ -135,6 +135,8 @@ export interface Replay {
   frames: {
     x: number[]; y: number[]; level: number[]; side: number[]; hp: number[]; armor: number[]; alive: number[];
     yaw: number[]; weapon: number[]; flash: number[]; bomb: number[]; defuser: number[]; money: number[];
+    /** death risk in the next 5 s (threat model), slot-major; null when not available */
+    risk?: (number | null)[] | null;
   };
   kills: { tick: number; attacker: number | null; victim: number; weapon: string; headshot: boolean; x: number; y: number; level: number }[];
   utility: { type: string; start: number; end: number; thrower: number | null; x: number; y: number; level: number }[];
@@ -160,3 +162,25 @@ export interface ScoutMap {
   players: ScoutPlayer[];
 }
 export interface ScoutReport { query: string; team: string; matches: number; maps: ScoutMap[]; source: string }
+
+export interface Swing {
+  round_num: number; tick: number; t: number; attacker_slot: number | null; victim_slot: number;
+  p_before: number; p_after: number; swing: number;
+}
+export interface WinProb {
+  model: { name: string; version: string; test?: { log_loss: number; brier: number; ece: number; auc: number } };
+  rounds: Record<string, { t: number[]; p: number[] }>;
+  swings: Swing[];
+  top_swings: Swing[];
+}
+
+export interface ThreatDeath {
+  round_num: number; tick: number; t: number; victim_slot: number; attacker_slot: number | null;
+  weapon: string | null; risk_before: number; risk_peak_5s: number;
+}
+export interface Threat {
+  model: { name: string; version: string; label?: string; test?: { pr_auc: number; brier: number; ece: number } };
+  surprise_below: number;
+  deaths: ThreatDeath[];
+  players: { slot: number; avg_risk: number; deaths: number; surprise_deaths: number }[];
+}

@@ -5,6 +5,7 @@ import { useAuth } from '../auth';
 import { useImage, useMapInfo } from '../components/Heatmap';
 import { RoundStrip } from '../components/RoundStrip';
 import { ErrorBox, Loading, REASON, Seg, sideClass, sideName } from '../components/ui';
+import { RoundWinChart, useWinProb } from '../components/WinProbChart';
 
 const N = 10;
 const S = 1024; // canvas resolution (the radar images are 1024 x 1024)
@@ -12,7 +13,8 @@ const ROUND_TIME_S = 115;
 const BOMB_TIME_S = 40;
 const SMOKE_RADIUS = 144; // world units
 const FIRE_RADIUS = 110;
-const COLORS = { t: '#f59e0b', ct: '#60a5fa', dead: '#4b5563' };
+const COLORS = { t: '#f59e0b', ct: '#60a5fa', dead: '#4b5563', risk: '#f87171' };
+const RISK_SHOWN = 0.15; // rings appear from this death risk up
 
 interface RoundRef {
   round: number;
@@ -64,6 +66,7 @@ function stateAt(r: Replay, tick: number) {
       bomb: !!F.bomb[a],
       defuser: !!F.defuser[a],
       money: F.money[a],
+      risk: F.risk ? F.risk[a] ?? null : null,
     });
   }
   return { frame: i, players: out };
@@ -76,6 +79,7 @@ export function ReplayView({
   teams,
   round,
   onRound,
+  startAt = 0,
 }: {
   matchId: string;
   map: string;
@@ -83,9 +87,11 @@ export function ReplayView({
   teams: (string | null)[];
   round: number;
   onRound: (r: number) => void;
+  startAt?: number;
 }) {
   const { org } = useAuth();
   const info = useMapInfo(map);
+  const wp = useWinProb(matchId);
   const q = useQuery({
     queryKey: ['replay', org?.slug, matchId, round],
     queryFn: () => api<Replay>(`/api/v1/matches/${matchId}/rounds/${round}/replay`),
@@ -135,12 +141,14 @@ export function ReplayView({
       {q.isLoading || !info.data ? <Loading what="round" /> : null}
       {q.data && info.data ? (
         <Player
-          key={`${round}`}
+          key={`${round}-${startAt}`}
           r={q.data}
           scale={info.data.scale}
           radar={view === 1 ? radar1 : radar0}
           level={view}
           teams={teams}
+          wp={wp.data?.rounds[String(round)] ?? null}
+          startAt={startAt}
         />
       ) : null}
     </>
@@ -153,19 +161,26 @@ function Player({
   radar,
   level,
   teams,
+  wp,
+  startAt = 0,
 }: {
   r: Replay;
   scale: number;
   radar: HTMLImageElement | null;
   level: number;
   teams: (string | null)[];
+  wp: { t: number[]; p: number[] } | null;
+  startAt?: number;
 }) {
   const t0 = r.ticks[0] ?? r.start_tick;
   const t1 = r.ticks[r.ticks.length - 1] ?? r.end_tick;
-  const tickRef = useRef(t0);
-  const [tick, setTick] = useState(t0);
+  const first = Math.min(t1, t0 + startAt * r.tick_rate);
+  const tickRef = useRef(first);
+  const [tick, setTick] = useState(first);
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState(2);
+  const hasRisk = !!r.frames.risk;
+  const [showRisk, setShowRisk] = useState(true);
   const canvas = useRef<HTMLCanvasElement>(null);
   const toNorm = (units: number) => units / (scale * S);
 
@@ -264,6 +279,16 @@ function Player({
       ctx.moveTo(x, y);
       ctx.lineTo(x + Math.cos(a) * 30, y + Math.sin(a) * 30);
       ctx.stroke();
+      // death risk in the next 5 s: a red ring that thickens with the risk (hidden below RISK_SHOWN)
+      if (showRisk && p.risk != null && p.risk >= RISK_SHOWN) {
+        ctx.strokeStyle = COLORS.risk;
+        ctx.globalAlpha = fade(p.level) * (0.35 + 0.65 * p.risk);
+        ctx.lineWidth = 2 + 5 * p.risk;
+        ctx.beginPath();
+        ctx.arc(x, y, 19 + 2 * p.risk, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = fade(p.level);
+      }
       if (p.flashed) {
         ctx.fillStyle = 'rgba(255,255,255,0.75)';
         ctx.beginPath();
@@ -292,7 +317,7 @@ function Player({
       ctx.fillText(name, x, y - 22);
     }
     ctx.globalAlpha = 1;
-  }, [r, radar, level, plant, defuse, explode, scale]);
+  }, [r, radar, level, plant, defuse, explode, scale, showRisk]);
 
   // playback loop
   useEffect(() => {
@@ -345,6 +370,7 @@ function Player({
   const sideOfSlot = (slot: number) => st.players[slot]?.side;
   const tTeam = r.players.find((p) => st.players[p.slot]?.side === 0)?.team_id;
   const ctTeam = tTeam === 0 ? 1 : 0;
+  const pNow = wp && wp.t.length ? wp.p[Math.min(wp.p.length - 1, lowerBound(wp.t, elapsed))] : null;
 
   return (
     <div className="replay">
@@ -385,7 +411,34 @@ function Player({
               { value: 4, label: '4×' },
             ]}
           />
+          {hasRisk ? (
+            <label className="row faint" style={{ gap: 6 }} title="Red rings: the threat model's chance that the player dies in the next 5 seconds">
+              <input type="checkbox" checked={showRisk} onChange={(e) => setShowRisk(e.target.checked)} />
+              danger rings
+            </label>
+          ) : null}
         </div>
+        {wp ? (
+          <div className="card" style={{ padding: '10px 12px' }}>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+              <h3 style={{ margin: 0 }}>Win probability</h3>
+              <span className="faint">click to jump · dots are kills</span>
+            </div>
+            <RoundWinChart
+              t={wp.t}
+              p={wp.p}
+              duration={(t1 - t0) / r.tick_rate}
+              cursor={elapsed}
+              plantT={plant ? (plant.tick - t0) / r.tick_rate : null}
+              markers={r.kills.map((k) => ({
+                t: (k.tick - t0) / r.tick_rate,
+                side: k.attacker != null ? sideOfSlot(k.attacker) : -1,
+                label: `${name(k.attacker)} killed ${name(k.victim)}`,
+              }))}
+              onSeek={(s) => seek(t0 + s * r.tick_rate)}
+            />
+          </div>
+        ) : null}
         <span className="faint">Space: play/pause · ← →: 5 seconds · ✕ where a player died · red square: bomb</span>
       </div>
 
@@ -396,6 +449,15 @@ function Player({
               <span className="v">{bombLeft != null ? <span className="t">{clock(bombLeft)}</span> : clock(ROUND_TIME_S - elapsed)}</span>
               <span className="l">{bombLeft != null ? `bomb planted ${plant?.site ? 'at ' + plant.site : ''}` : 'round clock'}</span>
             </div>
+            {pNow != null ? (
+              <div className="stat" style={{ textAlign: 'center' }}>
+                <span className="v">
+                  <span className="t">{Math.round(pNow * 100)}%</span> <span className="faint">·</span>{' '}
+                  <span className="ct">{100 - Math.round(pNow * 100)}%</span>
+                </span>
+                <span className="l">T · CT win chance</span>
+              </div>
+            ) : null}
             <div className="stat" style={{ textAlign: 'right' }}>
               <span className="v">
                 {r.score_before[0]} : {r.score_before[1]}
@@ -431,6 +493,15 @@ function Player({
                     </div>
                     <span className="num dim" style={{ textAlign: 'right' }}>
                       {p.alive ? p.hp : '✕'}
+                      {p.alive && p.risk != null ? (
+                        <span
+                          className="num"
+                          title="Chance of dying in the next 5 seconds"
+                          style={{ display: 'block', fontSize: 11, color: p.risk >= 0.3 ? COLORS.risk : undefined }}
+                        >
+                          {Math.round(p.risk * 100)}% risk
+                        </span>
+                      ) : null}
                     </span>
                     <span className="faint" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {p.alive ? p.weapon : ''}
