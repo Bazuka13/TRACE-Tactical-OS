@@ -2,7 +2,7 @@
 #   docker build -f infra/Dockerfile.api -t trace-app .
 FROM python:3.12-slim
 
-# libgomp1 is required by LightGBM/CatBoost OpenMP runtimes on slim images
+# libgomp1 is required by the LightGBM OpenMP runtime on slim images
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && \
     rm -rf /var/lib/apt/lists/*
 
@@ -18,7 +18,6 @@ RUN pip install --no-cache-dir --no-deps ./packages/tracecore ./packages/tracepl
 
 COPY services services
 COPY data/maps data/maps
-COPY data/splits.csv data/splits.csv
 COPY models models
 
 EXPOSE 8000

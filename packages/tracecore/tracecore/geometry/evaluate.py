@@ -4,10 +4,7 @@
 Ground truth: the store's `spotted_by` bitmask (bit j set on player i = enemy j spots i).
 Only living enemy pairs count. Each method predicts "observer j can see target i".
 """
-import numpy as np
-import pandas as pd
 
-from tracecore.config import FEATS
 from tracecore.parse import store
 from tracecore.geometry import visibility as V
 
@@ -44,15 +41,6 @@ def evaluate_match(match_id, fov_angles=FOV_ANGLES):
         methods['3d+smoke+fov%d' % ang] = A['los'] & V.in_fov(A['eyes'], A['eyes'], A['yaw'], A['pitch'], ang)
     methods['sees_mask (default)'] = A['sees']  # 3D + smoke + FOV_DEFAULT + not blinded
 
-    # the original 2D wall model (features.py), when its feature file exists for this match
-    legacy = FEATS / (match_id + '_players.parquet')
-    if legacy.exists():
-        lf = pd.read_parquet(legacy, columns=['round_num', 'tick', 'slot', 'los_bits'])
-        lf = lf.sort_values(['round_num', 'tick', 'slot'])
-        key = pd.MultiIndex.from_arrays([A['round_num'], A['tick']])
-        lk = pd.MultiIndex.from_arrays([lf.round_num.to_numpy()[::10], lf.tick.to_numpy()[::10]])
-        if len(lk) == len(key) and (lk == key).all():
-            methods['2d_walls+smoke (old)'] = V.bits_to_matrix(lf.los_bits.to_numpy().reshape(-1, 10))
     return {name: _counts(pred, truth, mask) for name, pred in methods.items()}
 
 
@@ -68,6 +56,6 @@ def evaluate(match_ids=None, log=print):
             for f in t:
                 t[f] += c[f]
         log('%-46s %s' % (mid[:46], '  '.join('%s F1=%.3f' % (k, s['f1']) for k, s in per_match[mid].items()
-                                                if k in ('sees_mask (default)', '2d_walls+smoke (old)'))))
+                                                if k == 'sees_mask (default)')))
     overall = {k: score(v) for k, v in total.items()}
     return {'overall': overall, 'per_match': per_match, 'matches': len(match_ids)}

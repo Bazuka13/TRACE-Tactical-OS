@@ -1,4 +1,4 @@
-import React, { Suspense, lazy } from 'react';
+import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -12,8 +12,6 @@ import { MatchPage } from './pages/Match';
 import { Scouting } from './pages/Scouting';
 import { Settings } from './pages/Settings';
 import './styles.css';
-
-const Legacy = lazy(() => import('./legacy/App'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -41,14 +39,6 @@ function App() {
   return (
     <Routes>
       <Route path="/signin" element={<SignIn />} />
-      <Route
-        path="/legacy"
-        element={
-          <Suspense fallback={<Spinner />}>
-            <Legacy />
-          </Suspense>
-        }
-      />
       <Route
         element={
           <RequireAuth>

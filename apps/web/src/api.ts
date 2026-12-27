@@ -184,3 +184,15 @@ export interface Threat {
   deaths: ThreatDeath[];
   players: { slot: number; avg_risk: number; deaths: number; surprise_deaths: number }[];
 }
+
+export interface FindingPoint {
+  id: string; title: string; text: string; rounds: number[]; moment: { round: number; t: number } | null;
+}
+export interface Finding extends FindingPoint {
+  kind: 'match' | 'team' | 'player' | 'moment'; importance: number; team_id: number | null; slot: number | null;
+  facts: Record<string, string | number>;
+}
+export interface MatchSummaryText {
+  summary: { headline: string; points: FindingPoint[]; text: string; source: 'template' | 'llm'; narration_error?: string };
+  findings: Finding[];
+}

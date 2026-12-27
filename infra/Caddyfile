@@ -2,8 +2,8 @@
 :80 {
     encode gzip
 
-    # API, WebSockets, media and health -> FastAPI
-    @api path /api/* /ws/* /matches /matches/* /videos/* /health
+    # API and health -> FastAPI
+    @api path /api/* /health
     handle @api {
         reverse_proxy api:8000
     }
