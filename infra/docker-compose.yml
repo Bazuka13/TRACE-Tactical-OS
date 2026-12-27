@@ -20,7 +20,6 @@ x-app-env: &app-env
   ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost}
   TRACE_COOKIE_SECURE: ${TRACE_COOKIE_SECURE:-0}   # 1 when served over HTTPS
   TRACE_OPEN_SIGNUP: ${TRACE_OPEN_SIGNUP:-0}
-  MAX_CLIENTS: ${MAX_CLIENTS:-5}
   MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-2048}
 
 x-app-depends: &app-depends

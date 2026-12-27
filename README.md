@@ -10,24 +10,26 @@ players** (personal improvement).
 - Platform plan: [docs/TRACE_PLATFORM_PLAN.md](docs/TRACE_PLATFORM_PLAN.md)
 - Project logbook (decisions, stages, results): [docs/LOGBOOK.md](docs/LOGBOOK.md)
 
-> Status: Phase 0 (cleanup and restructure) of the plan. The current product is
-> the demo replay analyser for de_mirage, plus an experimental video/minimap mode.
+> Status: Phase 3 (team web app MVP) of the plan: accounts and organisations, demo upload and
+> processing, exact match analytics, 2D replay, win probability, player threat, scouting and a written
+> match summary. Live broadcast (P5), video (P6) and the player product (P7) come next.
 
 ---
 
 ## Repository layout
 
 ```
-packages/tracecore/   Python library: demo parsing, spatial features, labels, model loading + explanations
-services/api/         FastAPI server: REST + WebSocket replay, platform API v1, video/CV, GSI
+packages/tracecore/   Python library: demo parsing (match store), map geometry and 3D visibility,
+                      exact analytics, models (win probability, threat), insights (match summary), corpus
+packages/traceplatform/ config, database models + migrations, object storage, job queue, accounts
+services/api/         FastAPI server: accounts and the platform API v1; serves the built web app
 services/worker/      background worker (arq on Redis): demo ingest jobs
-packages/traceplatform/ config, database models + migrations, object storage, job queue
-ml/                   Training scripts for the current baseline models
 apps/web/             React + Vite web app
 infra/                Dockerfile, docker-compose (full stack + backing services), Caddy reverse proxy
+notebooks/            Kaggle notebook that parses the pro corpus
 tests/                pytest suite
-data/                 maps + splits are tracked; demos, ticks, features, labels, videos are local only
-models/               current baseline models (CatBoost threat, LightGBM win probability)
+data/                 learned callout indexes are tracked; demos, match stores and map assets are local
+models/               trained models (winprob_v2, threat_v2)
 docs/                 plan and logbook
 ```
 
@@ -117,24 +119,20 @@ validation maps it was not fitted on; for both models it did not, so the raw Lig
   with the player in view, enemies the player cannot see but who see them, the game's spotting) and
   3D distances. The replay draws it as red rings; the match page lists deaths with low risk one second
   before (caught off guard).
-- Older models (`models/win_*`, `models/ambush_*`, `ml/`) belong to the legacy dashboard below.
 
-## How it works (legacy dashboard)
+## Match summary
 
-```
-.dem demo ─► tracecore.ingest ─► ticks (10.67 Hz, 10 players) + smokes / damage / rounds
-                │
-                ▼
-         tracecore.features ─► 28 per-player features (line of sight, territory,
-                │              support/crossfire graph, kinematics, economy)
-                │              + per-frame team features
-                ▼
-   models: CatBoost threat (+ isotonic calibration), LightGBM win probability (+ calibration)
-                │
-                ▼
-   services/api ─► WebSocket replay: positions, threat, win %, SHAP reasons,
-                   danger + territory grids, smokes, kills ─► apps/web radar dashboard
-```
+`GET /api/v1/matches/{id}/summary` (and the top of the match page) gives a headline and up to six key
+points, each linked to its rounds and a replay moment, plus every finding behind them
+(`tracecore.insights`). Rules read the exact analytics, the win-probability series and the threat
+report: side splits, opening duels, pistols, buys and anti-ecos, plants and retakes, trades, streaks,
+utility, the player of the match (with win probability added by their kills), clutches, multi-kills,
+the biggest swing, rounds lost from a winning position and deaths not seen coming. Each finding states
+only numbers it carries.
+
+A plain template writes the summary, so it needs nothing else. An LLM can be added to rephrase the
+points (`TRACE_LLM_PROVIDER`, `TRACE_LLM_MODEL`); its text is used only if every number in it is one the
+findings state. With no provider set nothing leaves the server.
 
 ## Quick start (local development)
 
@@ -146,17 +144,16 @@ python -m venv .venv
 pip install -r requirements.txt          # installs tracecore in editable mode + API deps
 ```
 
-Put `.dem` files in `data/demos/`, then build the data and models:
+Put `.dem` files in `data/demos/` (or upload them in the web app), then:
 
 ```bash
-python -m tracecore.parse --legacy       # demos -> data/matches/<id>/ (v2 store + validation)
-                                         #   and data/ticks (format used by the models below)
-python -m tracecore.features             # ticks -> data/features
-python -m tracecore.labels               # features -> data/labels (ambush labels)
-python ml/train_ambush.py final T4       # threat model -> models/
-python ml/train_win.py                   # win-probability model -> models/
+python -m tracecore.geometry fetch       # map assets (collision meshes, radars) -> data/awpy/
+python -m tracecore.parse                # demos -> data/matches/<id>/ (match store + validation)
+python -m tracecore.analytics run        # exact analytics for every stored match
 pytest -q
 ```
+
+The trained models are in `models/`; to retrain them on a parsed corpus see [Models](#models).
 
 Run the API and the web app:
 
@@ -181,15 +178,17 @@ organisation), then:
 - **Settings**: members and roles (owners), password, new organisation; an organisation switcher sits in
   the header when you belong to several.
 
-The previous single-page radar dashboard is kept at `/legacy` until P3c/P3d replace its threat overlay.
+The old single-page radar dashboard and its API (replay over WebSocket, the video/minimap prototype and
+the GSI live feed) were removed in P3d. They are kept in history at commit `b72f530` and are the starting
+point for the live (P5) and video (P6) phases.
 
 ### Configuration (environment variables)
 | Variable | Default | Meaning |
 |---|---|---|
 | `TRACE_HOME` | repo root | Folder containing `data/` and `models/` |
-| `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000` | Browser origins allowed by CORS and WebSockets |
-| `MAX_CLIENTS` | `5` | Concurrent replay WebSocket streams |
-| `MAX_UPLOAD_MB` | `2048` | Maximum video upload size |
+| `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000` | Browser origins allowed by CORS |
+| `MAX_UPLOAD_MB` | `2048` | Maximum demo upload size |
+| `TRACE_LLM_PROVIDER`, `TRACE_LLM_MODEL` | unset | Optional LLM that rephrases the match summary (template only when unset) |
 
 ## Platform services (database, storage, jobs)
 
@@ -251,6 +250,7 @@ token is returned by sign-in). With several organisations, pick one with the `X-
 | `GET` | `/api/v1/matches/{id}/rounds/{n}/replay` | one round for the 2D replay (radar positions and state of the 10 players every frame, kills, utility, bomb; `frames.risk` = each player's death risk when the threat model is installed) |
 | `GET` | `/api/v1/matches/{id}/winprob` | T win probability through every round (about two points a second) and the kills that moved it most |
 | `GET` | `/api/v1/matches/{id}/threat` | every death with the risk the threat model gave one second before; per player average risk and deaths not seen coming |
+| `GET` | `/api/v1/matches/{id}/summary` | the written summary (headline, key points with rounds and replay moments) and every finding behind it |
 | `GET` | `/api/v1/scouting/teams?source=` | teams that can be scouted, with their maps |
 | `GET` | `/api/v1/scouting?team=&map=&source=` | scouting report: `source=org` (this organisation's matches) or `pro` (the pro corpus) |
 | `GET` | `/api/v1/maps/{map}` and `/maps/{map}/radar/{level}` | radar transform and image (no sign-in needed) |

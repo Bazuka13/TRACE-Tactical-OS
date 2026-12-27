@@ -14,16 +14,13 @@ dependencies = [
     "scipy",
     "scikit-learn",
     "joblib",
-    "catboost",
     "lightgbm",
-    "shap",
 ]
 
 [project.optional-dependencies]
 parse = ["demoparser2"]
 geometry = ["awpy==3.7.0", "truststore"]
 corpus = ["huggingface_hub>=0.30"]
-video = ["opencv-python-headless"]
 dev = ["pytest", "httpx2", "duckdb", "matplotlib", "pillow"]
 
 [tool.setuptools.packages.find]

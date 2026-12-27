@@ -139,6 +139,13 @@ def test_real_demo_ingest_end_to_end():
         r1 = w['rounds']['1']
         assert len(r1['t']) == len(r1['p']) > 20 and all(0 <= p <= 1 for p in r1['p'])
         assert w['swings'] and len(w['top_swings']) <= 10 and w['model']['version'] == winprob.model_id(winprob.load())
+    # the written summary: headline with the score, key points linked to rounds, every finding behind it
+    sm = c.get('/api/v1/matches/%s/summary' % r['match_id'])
+    assert sm.status_code == 200, sm.text
+    sj = sm.json()
+    assert sj['summary']['source'] == 'template' and '13-4' in sj['summary']['headline']
+    assert 1 <= len(sj['summary']['points']) <= 6 and sj['findings'][0]['id'] == 'result'
+    assert all(set(f['rounds']) <= set(range(1, 18)) for f in sj['findings'])
     # player threat: risk in the replay frames and the per-death report, when a model is installed
     from tracecore.models import threat
     th = c.get('/api/v1/matches/%s/threat' % r['match_id'])
@@ -168,3 +175,16 @@ def test_web_app_pages_open_directly():
         assert r.status_code == 200 and '<div id="root">' in r.text, path
     assert c.get('/api/v1/no-such-endpoint').status_code == 404
     assert c.get('/assets/no-such-file.js').status_code == 404
+
+
+def test_health_and_no_legacy_routes():
+    """The old unversioned API (replay WebSocket, CV, GSI live feed, videos) is gone; /health reports the models."""
+    import main
+    from fastapi.testclient import TestClient
+    h = TestClient(main.app).get('/health').json()
+    assert h['status'] == 'ok' and set(h['models']) == {'winprob', 'threat'}
+    paths = set(main.app.openapi()['paths'])  # every endpoint, including the included routers
+    old = ('/ws', '/matches', '/videos', '/api/cv', '/api/gsi', '/api/demos', '/api/available_demos')
+    assert not [p for p in paths if p.startswith(old)]
+    assert '/api/v1/matches/{match_id}/summary' in paths and '/health' in paths
+    assert all(p.startswith(('/api/v1/', '/api/auth/', '/api/orgs')) for p in paths - {'/health'}), sorted(paths)

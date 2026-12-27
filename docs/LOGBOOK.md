@@ -48,6 +48,8 @@ It lets us compare what we first thought against where we are now.
 | 025 | 2026-12-26 | Plan | CHANGE | New phase P8 Design & UX overhaul after the functional phases (research-led, no "AI slop"); hardening becomes P9 |
 | 026 | 2026-12-26 | P3c | STAGE-START + DECISION | Win probability v2 on the 465-map corpus (time-based split by game build), per-round graph; threat model on v2 features next |
 | 027 | 2026-12-27 | P3c | STAGE-END | Win probability v2 (test log-loss 0.455 vs 0.519) and threat model v2 (PR-AUC 0.370 vs 0.197) on the corpus; match page gets win chart, swings, danger rings, off-guard deaths |
+| 028 | 2026-12-27 | P3d | STAGE-START + DECISION | Match summary from rule-based findings (plain template, optional LLM that may only rephrase them); legacy API, web app and old pipeline removed (tag `legacy-dashboard`); MVP timing check |
+| 029 | 2026-12-27 | P3d | STAGE-END | Match summary live (20 finding types, template text, guarded LLM hook); legacy code removed (last at `b72f530`); MVP: 303 MB demo to full match page in 33 s |
 
 ---
 
@@ -1521,3 +1523,177 @@ The match page shows the graph for an uploaded demo.
   the lead-time metric come in P4.
 - The models are committed (win 0.7 MB, threat 3.7 MB) like the old ones. A model registry is part of
   P4/P9.
+
+
+---
+
+## Entry 028 — P3d start: match summary, legacy removal, MVP check
+
+**Date:** 2026-12-27  **Type:** STAGE-START + DECISION  **Phase:** P3d  **Branch:** `phase3d-summary`
+
+P3c was merged into master as PR #7. GitHub CI did not run because the account is still locked for billing; the
+local suite (569 passed) was the check.
+
+### 28.1 Plan
+- **Findings (`tracecore.insights`).** Rules turn the exact analytics, the win-probability swings and the threat
+  report into structured findings. Each finding has:
+  - a kind (match, team, player or moment), a team and/or player;
+  - an importance score and a one-line title;
+  - the facts (every number it states);
+  - its evidence: the rounds and, where there is one, the moment to open in the replay.
+- **Rules:**
+  - Result, side split, opening duels and their conversion, pistols and conversions, buy types and upsets.
+  - Post-plant and retakes, trades, clutches, multi-kills and the longest round streak.
+  - Utility, win probability added per player (from the kill swings), the biggest swings, and deaths not seen
+    coming.
+- **Summary:**
+  - A plain template writes a short report from the most important findings, so the summary always works
+    with no LLM.
+  - An optional LLM step may only rephrase the findings it is given. Any number in its text that is not in
+    the findings sends the summary back to the template.
+  - The provider is the owner's choice and is asked at the end of this stage. Nothing is sent anywhere unless
+    one is configured.
+- **API and web:**
+  - `GET /api/v1/matches/{id}/summary` returns the summary text and the findings.
+  - The overview opens with the summary; each finding links to its rounds and replay moment.
+- **Removal:**
+  - The old unversioned API in `services/api/main.py`: matches, demo processing, the replay WebSocket, CV,
+    the GSI live feed and videos.
+  - The legacy web app (`src/legacy`, `/legacy`).
+  - The old pipeline (`tracecore.ingest`, `features`, `labels`, `dataset`, `explain`, `cv_radar`,
+    `sample_video`, `ml/`, `models/win_*`, `models/ambush_*`) and their tests.
+  - Caddy and compose routes for the old API.
+  - Master is tagged `legacy-dashboard` first, so the prototypes for live overlays (P5) and video (P6) stay
+    one checkout away.
+- **MVP check:** a demo goes from upload to the full match page (stats, replay, win graph, threat, summary)
+  in under 3 minutes, timed in the browser.
+
+### 28.2 Exit check
+- The summary is right for a real match: every number matches the stats tables.
+- The app has no route or import left from the legacy code, and the tests pass.
+- The MVP timing is under 3 minutes.
+
+---
+
+## Entry 029 — P3d end: match summary, legacy code removed, MVP timing
+
+**Date:** 2026-12-27  **Type:** STAGE-END  **Phase:** P3d  **Branch:** `phase3d-summary`
+
+### 29.1 Match summary
+- **Findings (`tracecore.insights.findings`).** 13 rules give 20 kinds of finding:
+  - Team: result, side split, opening duels, comebacks after losing the opening, pistols, wins without a full
+    buy, anti-eco rounds lost, full-buy record, post-plant, retakes, trades, round streak, utility damage and
+    enemies flashed.
+  - Player: player of the match (ADR, KAST, kills and the win probability their kills added), clutches 1v2 and
+    up, 4k and 5k rounds.
+  - Moment: the biggest win-probability swing, rounds lost from a winning position, and deaths not seen coming.
+  - Each finding carries its facts (every number it states), its rounds and, where there is one, the replay
+    moment.
+- **Summary (`tracecore.insights.summary`):**
+  - A headline and up to six points, most important first, with at most 3 team, 2 player and 2 moment points.
+  - A point that retells one already picked is skipped. That covers a streak inside a side split, and
+    findings that open the same round: a 1v3 clutch, the swing it made and the round the other team lost there
+    are one story.
+- **LLM hook (`tracecore.insights.llm`):**
+  - `TRACE_LLM_PROVIDER` / `TRACE_LLM_MODEL`; no provider is registered yet, so the summary is the template.
+  - Text from a provider is used only if every number in it appears in the findings. Otherwise the template is
+    used and `narration_error` says why. The same applies when the provider fails.
+- **API and web:**
+  - `GET /api/v1/matches/{id}/summary` returns the summary and all findings; it is cached per match and per
+    model version.
+  - The overview opens with a summary card: the points with round chips and "replay" links that open the 2D
+    replay at the moment, plus the remaining findings folded underneath.
+
+### 29.2 Decisions made while checking real matches
+- **Deaths not seen coming:**
+  - The threshold of 15% risk one second before matched 35% of all deaths, which is not a finding.
+  - It is now under 5%. That matches 11% of deaths in a typical pro match (12 test maps, 1,705 deaths, median
+    risk 0.23).
+  - A team is named only when its share is at least 1.3 times that, with 3 or more such deaths.
+- **Rounds lost from a winning position:**
+  - These need a peak of at least 80% and a gain of at least 15 points within the round.
+  - Without the gain rule, a full buy losing to an eco is counted twice (once as an upset in the economy rule).
+- **Utility:** "136 utility damage to 150" read badly, so utility damage and enemies flashed are separate
+  findings, each needing a 1.5x ratio.
+- **Plants:** when every plant was converted, the text says "won every one of those rounds".
+
+### 29.3 Checks against the stats
+- **Match14 (Lastbullet 13-4 FengDa):**
+  - Result, side split (FengDa 0/12 on T, 4/5 on CT), openings and player of the match all equal the
+    analytics tables (`tests/test_insights.py`).
+  - Every finding passes the number check on its own text.
+- **Match07 (Virtus.pro 13-3 XMETA), in the browser.** These all equal `/stats`:
+  - b1st: 20 kills, 118 ADR, 88% KAST.
+  - Virtus.pro opening kills: 13 to 3, with 12 converted.
+  - XMETA full buys won: 1 of 8.
+- **Aurora vs Vitality (Nuke):**
+  - All 9 Aurora plants were on B.
+  - ZywOo's 1v2s in rounds 5 and 9 are the rounds Aurora lost from 92% and 80%.
+- **Match03 (Detonate 13-7 KODEX), uploaded fresh:**
+  - The summary reads: x1 player of the match, JSP's 1v3 in round 1, KODEX 6/12 on T and 1/8 on CT, Detonate
+    14 of 20 openings, and 6 of 6 plants won.
+
+### 29.4 Legacy code removed
+- **API:** the old unversioned endpoints in `services/api/main.py` are gone: matches, demo processing, the
+  replay WebSocket, CV predict/stream, the GSI live feed and status, and video list, upload and sample. Only
+  these remain:
+  - `/health`, which now reports which models are loaded;
+  - the accounts and v1 routers;
+  - serving of the web app.
+- **Web:** `apps/web/src/legacy` and the `/legacy` route.
+- **Pipeline:**
+  - `tracecore.ingest`, `features`, `labels`, `dataset`, `explain`, `cv_radar`, `sample_video` and
+    `parse/legacy.py`, plus the parse `--legacy` option.
+  - The 2D wall comparison in the visibility evaluation (its result stays in entry 009: F1 0.535 against 0.010).
+  - `ml/`, `models/win_*` and `models/ambush_*`.
+  - `data/maps/de_mirage.png`, `de_mirage_walls.json` and `data/splits.csv`.
+  - The old tick, feature, label and video folders and the 28-feature list in `tracecore.config`.
+- **Tests:** `test_api`, `test_features`, `test_ingest`, `test_labels`, `test_splits` and the legacy adapter test
+  in `test_parse`. A new test checks that `/health` works and that no old route is left (read from the OpenAPI
+  schema, since this FastAPI version keeps included routers as one route object).
+- **Dependencies:** `catboost`, `shap`, `orjson` and the optional `opencv` extra. `scipy` stays (callout
+  index).
+- **Infra:** Caddy now proxies only `/api/*` and `/health`; `MAX_CLIENTS` and the `splits.csv` copy are gone
+  from compose and the Dockerfile.
+- **README:** status, layout, quick start, the summary section and the API row are updated, and the legacy
+  section is removed.
+- **Where the old code is:**
+  - The last commit with the old code is `b72f530` (master before this branch). It is the starting point for
+    the live (P5) and video (P6) prototypes.
+  - The planned `legacy-dashboard` tag was not pushed in this session. The commit id is referenced instead.
+- **Local data:** the old local folders `data/ticks` (56 MB), `data/features` (294 MB), `data/labels` and
+  `data/videos` (142 MB) are git-ignored and no longer used. They were left on disk; they can be deleted by hand.
+
+### 29.5 MVP timing
+- **Setup:** Match03 (303 MB, 20 rounds) on the throwaway test API: SQLite, local storage, the job running in
+  the API process. The upload was sent through the same `POST /api/v1/demos` the web app uses, because the
+  browser tool cannot attach files over 10 MB. The page was then opened in the browser.
+- **Results:**
+
+| Step | Seconds |
+|---|---|
+| Upload (303 MB) | 1.8 |
+| Job start (fetch the stored demo) | 2.0 |
+| Parse | 19.9 |
+| Validate | 1.0 |
+| 3D visibility | 1.0 |
+| Analytics, win-probability series, store and save | 4.1 |
+| First load of stats, win probability, threat, summary, round 1 replay and heatmap | 3.1 |
+| **Total, upload to full match page** | **32.9** |
+
+- **Precision:** the job was polled once a second, so the last three stages are timed together.
+- **Against the target:** the 3-minute target is met with a wide margin.
+- **Production:** it adds the upload to object storage and the Redis worker hand-off; neither was measured
+  here.
+
+### 29.6 Results
+- **Tests:** 537 passed: 6 new, and 38 removed with the legacy code (569 before). The web build is clean.
+- **Exit checks (entry 028.2):**
+  - The summary numbers match the stats tables on four matches.
+  - No route or import of the legacy code is left.
+  - The MVP time is 33 s.
+
+### 29.7 Open
+- **LLM provider for the summary:** the owner's choice (or none). The hook and the number guard are in place.
+- **Next phase:** P4 models v2: per-map calibration (Ancient, Anubis and Nuke ECE about 0.05), double-kill swings
+  and denser threat labels.

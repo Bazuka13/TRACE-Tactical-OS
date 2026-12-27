@@ -9,6 +9,7 @@ import { HeatmapView } from '../components/Heatmap';
 import { ReplayView } from '../replay/Replay';
 import { MatchWinChart, useWinProb } from '../components/WinProbChart';
 import { ThreatPanel } from '../components/ThreatPanel';
+import { SummaryCard } from '../components/SummaryCard';
 
 const TABS = [
   { id: 'overview', label: 'Overview' },
@@ -157,6 +158,7 @@ function Overview({
   const names = nameOf(stats.players);
   return (
     <>
+      <SummaryCard matchId={matchId} onRound={onRound} />
       <div className="card">
         <h3>Rounds</h3>
         <RoundStrip rounds={stats.rounds} teams={teams} onSelect={(r) => onRound(r)} />

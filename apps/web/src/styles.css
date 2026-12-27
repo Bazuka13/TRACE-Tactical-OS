@@ -195,3 +195,13 @@ tr.team-head td { background: var(--bg-sunken); color: var(--text-dim); font-siz
 .swings { display: flex; flex-direction: column; gap: 4px; }
 .swings .s { display: grid; grid-template-columns: 34px 1fr auto auto; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 4px; background: var(--bg-sunken); cursor: pointer; font-size: 13px; }
 .swings .s:hover { background: var(--line); }
+
+/* match summary */
+.summary .headline { font-size: 17px; font-weight: 600; margin: 0 0 8px; }
+.summary .points { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; line-height: 1.45; }
+.summary details { margin-top: 10px; }
+.summary details > summary { cursor: pointer; margin-bottom: 6px; }
+.refs { display: inline-flex; gap: 6px; flex-wrap: wrap; margin-left: 4px; }
+button.link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; font-size: 12px; }
+button.link.faint { color: var(--text-faint); }
+button.link:hover { text-decoration: underline; }

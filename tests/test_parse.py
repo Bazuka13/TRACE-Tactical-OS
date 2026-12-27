@@ -1,8 +1,6 @@
-import numpy as np
 import pandas as pd
 import pytest
 
-from tracecore.config import TICKS
 from tracecore.parse.demo import MatchData, assign_round, spotted_mask, _slots
 from tracecore.parse import store
 from tracecore.parse.validate import validate_match
@@ -48,24 +46,6 @@ STORES = store.list_matches()
 def test_store_is_valid(mid):
     rep = validate_match(_load(mid))
     assert rep['ok'], rep['errors']
-
-
-LEGACY = [m for m in STORES if (TICKS / (m + '.parquet')).exists()][:3]
-
-
-@pytest.mark.skipif(not LEGACY, reason='no store + legacy tick pairs locally')
-@pytest.mark.parametrize('mid', LEGACY)
-def test_legacy_adapter_reproduces_ticks(mid):
-    from tracecore.parse.legacy import to_legacy
-    key = ['round_num', 'tick', 'slot']
-    old = pd.read_parquet(TICKS / (mid + '.parquet')).sort_values(key).reset_index(drop=True)
-    new = to_legacy(_load(mid))[0].sort_values(key).reset_index(drop=True)[old.columns]
-    assert len(old) == len(new)
-    for c in old.columns:
-        if old[c].dtype.kind in 'fciub':
-            assert np.allclose(old[c].astype(float), new[c].astype(float), atol=1e-4), c
-        else:
-            assert (old[c].astype(str) == new[c].astype(str)).all(), c
 
 
 def test_older_demo_without_some_fields_still_parses(monkeypatch):

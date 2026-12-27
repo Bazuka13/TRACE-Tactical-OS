@@ -3,6 +3,3 @@
 -e packages/traceplatform
 fastapi
 uvicorn[standard]
-orjson
-# optional, only for the synthetic sample-video generator:
-# opencv-python-headless

@@ -266,6 +266,47 @@ def match_winprob(match_id: str, ctx: Ctx = Depends(org_ctx('view'))):
             'rounds': rounds, 'swings': _records(swings), 'top_swings': _records(top)}
 
 
+@lru_cache(maxsize=16)
+def _summary(match_id, store_prefix, parser_version, map_name, team_names, model_ids):
+    """Findings and the written summary of a match (tracecore.insights), from its analytics plus the
+    win-probability and threat outputs when those models are installed."""
+    from tracecore.insights import match_findings, summarize
+    from tracecore.insights.llm import narrator
+    m = Match(id=uuid.UUID(match_id), store_prefix=store_prefix)
+    data = {'map_name': map_name, 'team_names': list(team_names)}
+    for name in ('players', 'rounds', 'teams', 'player_rounds'):
+        try:
+            data[name] = _store_table(m, 'analytics/%s.parquet' % name)
+        except HTTPException:
+            if name != 'player_rounds':
+                raise
+    win_id, threat_id = model_ids
+    if win_id:
+        data['series'], data['swings'] = _winprob(match_id, store_prefix, parser_version, map_name, win_id)
+    if threat_id:
+        try:
+            data['deaths'] = _threat(match_id, store_prefix, parser_version, map_name, threat_id)[0]
+        except HTTPException:
+            pass  # no line-of-sight data for this match
+    findings = match_findings(data)
+    return summarize(findings, narrator()), [f.to_dict() for f in findings]
+
+
+@router.get('/matches/{match_id}/summary')
+def match_summary_text(match_id: str, ctx: Ctx = Depends(org_ctx('view'))):
+    """The written match summary (headline and key points, each with its rounds and replay moment) and every
+    finding behind it. Written by a plain template; rephrased by an LLM only when one is configured and its
+    text states no number the findings do not."""
+    from tracecore.models import threat, winprob
+    with session_scope() as s:
+        m = _ready_match(s, match_id, ctx)
+        key = (str(m.id), m.store_prefix, m.parser_version, m.map_name, (m.team0_name, m.team1_name))
+    wm, tm = winprob.load(), threat.load()
+    ids = (winprob.model_id(wm) if wm else None, threat.model_id(tm) if tm else None)
+    summary, findings = _summary(*key, ids)
+    return {'summary': summary, 'findings': findings}
+
+
 @router.get('/matches/{match_id}/rounds/{round_num}/replay')
 def round_replay(match_id: str, round_num: int, ctx: Ctx = Depends(org_ctx('view'))):
     """One round for the 2D replay: radar positions and state of the 10 players every frame, plus kills,
