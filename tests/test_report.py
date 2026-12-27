@@ -184,3 +184,17 @@ def test_client_speaks_the_openai_format():
         srv.close()
     with pytest.raises(llm.LLMError, match='unreachable'):
         llm.ChatClient('test', srv.url, 'm', timeout=2).chat([{'role': 'user', 'content': 'hi'}])
+
+
+def test_client_waits_out_an_overloaded_provider():
+    ok = {'choices': [{'message': {'content': 'ready'}, 'finish_reason': 'stop'}]}
+    srv = _Server([(503, {'error': 'high demand'}, {}), (200, ok, {}), (503, {'error': 'high demand'}, {}), (503, {'error': 'high demand'}, {})])
+    try:
+        c = llm.ChatClient('test', srv.url, 'm', retry_waits=(0,))
+        out = c.chat([{'role': 'user', 'content': 'hi'}])
+        assert out['content'] == 'ready' and out['finish_reason'] == 'stop' and len(srv.requests) == 2
+        with pytest.raises(llm.LLMError, match='answered 503'):  # still overloaded after the retry: a clean error
+            c.chat([{'role': 'user', 'content': 'hi'}])
+        assert len(srv.requests) == 4
+    finally:
+        srv.close()

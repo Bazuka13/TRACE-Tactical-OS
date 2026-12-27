@@ -29,6 +29,7 @@ log = logging.getLogger('trace.insights')
 MAX_STEPS = 4         # requests that may call tools; the last of them must answer
 MAX_TOOL_CALLS = 6
 MIN_WORDS = 80
+MAX_TOKENS = 8192   # per request; thinking models count their reasoning in it, so a tight cap cuts reports off
 CITE = re.compile(r'\[R(\d{1,2})\]')
 
 SYSTEM = """You are TRACE's match analyst. You write the post-match report for a Counter-Strike 2 coach.
@@ -295,11 +296,13 @@ def write_report(tools, chat, max_steps=MAX_STEPS):
     sources = [tools.context()]
     messages = [{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': sources[0]}]
     requests, calls, usage, text = 0, [], {'prompt_tokens': 0, 'completion_tokens': 0}, ''
+    finish = [None]
 
     def ask(**kw):
         nonlocal requests
-        out = chat.chat(messages, **kw)
+        out = chat.chat(messages, max_tokens=MAX_TOKENS, **kw)
         requests += 1
+        finish[0] = out.get('finish_reason')
         for k in usage:
             usage[k] += int((out.get('usage') or {}).get(k) or 0)
         return out
@@ -323,7 +326,11 @@ def write_report(tools, chat, max_steps=MAX_STEPS):
         text = (out['content'] or '').strip()
         break
 
-    problems = check(text, sources, tools.n_rounds)
+    def problems_of(text):
+        p = check(text, sources, tools.n_rounds)
+        return p + ['the answer was cut off at the length limit'] if finish[0] == 'length' else p
+
+    problems = problems_of(text)
     retried = False
     if problems:  # one chance to fix it, with the problems spelled out
         retried = True
@@ -331,7 +338,7 @@ def write_report(tools, chat, max_steps=MAX_STEPS):
         messages.append({'role': 'user', 'content': 'The report failed the check: %s. Write it again. Use only numbers that '
                          'appear in the data above, cite rounds as [R<round>], keep the same structure.' % '; '.join(problems)})
         text = (ask(tools=tools.schemas(), tool_choice='none')['content'] or '').strip()
-        problems = check(text, sources, tools.n_rounds)
+        problems = problems_of(text)
 
     meta = {'provider': chat.provider, 'model': chat.model, 'requests': requests, 'tool_calls': calls, 'retried': retried,
             'tokens': usage, 'seconds': round(time.perf_counter() - t0, 1),

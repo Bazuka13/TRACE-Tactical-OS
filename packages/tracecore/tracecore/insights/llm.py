@@ -47,9 +47,11 @@ class RateLimited(LLMError):
 class ChatClient:
     """Chat completions over HTTP in the OpenAI format, with tool calling. No SDK needed."""
 
-    def __init__(self, provider, base_url, model, api_key=None, timeout=90):
+    OVERLOADED = (500, 502, 503, 504)  # temporary on the provider's side: worth a short wait and another try
+
+    def __init__(self, provider, base_url, model, api_key=None, timeout=90, retry_waits=(2, 6)):
         self.provider, self.base_url, self.model = provider, base_url.rstrip('/'), model
-        self._key, self.timeout = api_key, timeout
+        self._key, self.timeout, self.retry_waits = api_key, timeout, tuple(retry_waits)
 
     def __repr__(self):  # never shows the key
         return 'ChatClient(%s, %s)' % (self.provider, self.model)
@@ -64,26 +66,42 @@ class ChatClient:
                                      headers={'Content-Type': 'application/json', 'User-Agent': 'trace-insights'})
         if self._key:
             req.add_header('Authorization', 'Bearer ' + self._key)
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                out = json.loads(r.read().decode())
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode(errors='replace')[:300]
-            if e.code == 429:
-                ra = (e.headers.get('retry-after') or '').strip()
-                try:
-                    wait = float(ra) if ra else None
-                except ValueError:
-                    wait = None
-                raise RateLimited('%s rate limit: %s' % (self.provider, detail), wait)
-            raise LLMError('%s answered %d: %s' % (self.provider, e.code, detail))
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise LLMError('%s unreachable: %s' % (self.provider, e))
+        for wait in (*self.retry_waits, None):  # None: the last try
+            try:
+                out = self._send(req)
+                break
+            except urllib.error.HTTPError as e:
+                if e.code in self.OVERLOADED and wait is not None:
+                    log.info('%s answered %d (overloaded); trying again in %s s', self.provider, e.code, wait)
+                    time.sleep(wait)
+                    continue
+                self._raise(e)
         try:
             msg = out['choices'][0]['message']
         except (KeyError, IndexError, TypeError):
             raise LLMError('%s gave no answer: %s' % (self.provider, str(out)[:300]))
-        return {'content': msg.get('content'), 'tool_calls': msg.get('tool_calls') or [], 'usage': out.get('usage') or {}}
+        return {'content': msg.get('content'), 'tool_calls': msg.get('tool_calls') or [], 'usage': out.get('usage') or {},
+                'finish_reason': out['choices'][0].get('finish_reason')}
+
+    def _send(self, req):
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            raise LLMError('%s unreachable: %s' % (self.provider, e))
+
+    def _raise(self, e):
+        detail = e.read().decode(errors='replace')[:300]
+        if e.code == 429:
+            ra = (e.headers.get('retry-after') or '').strip()
+            try:
+                wait = float(ra) if ra else None
+            except ValueError:
+                wait = None
+            raise RateLimited('%s rate limit: %s' % (self.provider, detail), wait)
+        raise LLMError('%s answered %d: %s' % (self.provider, e.code, detail))
 
 
 def settings():
