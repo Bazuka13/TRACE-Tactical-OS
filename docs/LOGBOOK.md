@@ -51,6 +51,7 @@ It lets us compare what we first thought against where we are now.
 | 028 | 2026-12-27 | P3d | STAGE-START + DECISION | Match summary from rule-based findings (plain template, optional LLM that may only rephrase them); legacy API, web app and old pipeline removed (tag `legacy-dashboard`); MVP timing check |
 | 029 | 2026-12-27 | P3d | STAGE-END | Match summary live (20 finding types, template text, guarded LLM hook); legacy code removed (last at `b72f530`); MVP: 303 MB demo to full match page in 33 s |
 | 030 | 2026-12-27 | P3e | STAGE-START + DECISION | AI match report: LLM agent with read-only tools over the match data and retrieval over past matches, number and citation guard; provider to be chosen by the owner |
+| 031 | 2026-12-27 | P3e | DECISION + CHANGE | Free LLM provider through one OpenAI-compatible client (Groq gpt-oss-120b by default); report agent, guard, endpoints and web card built; real-model evaluation waits for a key |
 
 ---
 
@@ -1726,3 +1727,59 @@ P3d was merged into master as PR #8.
   latency, cost per report, and a blind comparison with the template.
 - **Provider:** the owner's choice, asked at the start of this stage. Nothing is built against a provider
   until then.
+
+---
+
+## Entry 031 — P3e: free LLM provider, report agent built
+
+**Date:** 2026-12-27  **Type:** DECISION + CHANGE  **Phase:** P3e  **Branch:** `phase3e-ai-report`
+
+### 31.1 Provider decision
+- **Constraint:** the owner's paid AI plan ends in January, and the report must not depend on a paid
+  service. A subscription and an API are billed apart anyway, and no frontier API is free.
+- **Approach:** one client in `tracecore.insights.llm` speaks the OpenAI-compatible chat API with tool calling, using
+  only the standard library. Groq, Gemini, OpenRouter, a local Ollama and any compatible URL work by setting.
+- **Default: Groq with `openai/gpt-oss-120b`.** It is an open-weights model, and Groq's docs list tool calling for it.
+  Third-party reports put the free tier, cut on 14 December 2026, at about 100 requests a day and 200K tokens a day
+  per model. Groq's console is the authority on current limits.
+- **Not the default:**
+  - Gemini's free tier may use prompts and answers to improve Google's products, which is wrong for a team's private
+    matches.
+  - OpenRouter's `:free` models allow about 50 requests a day without a top-up.
+  - A local model on this laptop (no GPU) would be slow; Ollama stays an option for a machine with a GPU.
+
+### 31.2 Built
+- **Agent (`tracecore.insights.report`):**
+  - The first message has the result, the rosters and every finding.
+  - Tools: `team_stats`, `player_stats`, `round_detail`, `biggest_swings`, `threat_report`, plus `team_history`
+    (this organisation's matches or the pro corpus).
+  - At most 4 requests may call tools, with 6 tool calls in all, then it must answer. Tool results give rounded,
+    readable numbers (percentages as whole numbers), so the model can quote them instead of computing.
+- **Guard:**
+  - Every number must appear in the context or a tool result of the run, and cited rounds must exist (at least one
+    citation, at least 80 words).
+  - A failing report is sent back once with the problems listed. If it fails again, the template is used and nothing
+    is saved.
+- **Quota:**
+  - The template summary no longer calls an LLM. Before, a configured provider would have spent a request every
+    time a new match was viewed.
+  - The report is written only on request: owners and analysts can write it (players get 403), it is saved with the
+    match store, and one runs at a time per match.
+- **API:** `GET` and `POST /api/v1/matches/{id}/report`. A used-up quota answers 429 with the provider's wait time;
+  other provider failures answer 502.
+- **Web:** an AI report card under the summary. It renders headings, lists and bold text; `[R5]` citations open the
+  replay at that round; a footnote gives the model, time and request count.
+- **Evaluation CLI:** `python -m tracecore.insights report`. It records pass rate, requests, seconds and tokens, and
+  writes each report beside the template, in random order, for a blind read.
+
+### 31.3 Checks
+- **Tests:**
+  - `tests/test_report.py`: tools against the Match14 tables, the guard, the agent loop with a scripted model
+    (tool call then answer, retry then template, tool budget), provider settings, and the HTTP client against a
+    local server (request format, 429 with retry-after, 401, unreachable).
+  - The end-to-end test covers the report endpoints: off without a provider, 403 for players, written, saved, read
+    back and rewritten.
+- **Browser:** a local stand-in provider spoke the same API, so the real client, the agent, the guard, the saving
+  and the card ran together. The report for Match03 rendered with working citations, in 2 requests and 1.1 s.
+- **Not yet measured:** no real model has run, because that needs the owner's free key in `.env`. The exit checks of
+  P3e are still open: pass rate, blind comparison, latency and requests on real matches.

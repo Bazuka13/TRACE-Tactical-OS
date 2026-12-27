@@ -192,6 +192,26 @@ export interface Finding extends FindingPoint {
   kind: 'match' | 'team' | 'player' | 'moment'; importance: number; team_id: number | null; slot: number | null;
   facts: Record<string, string | number>;
 }
+export interface AiReport {
+  source: 'llm' | 'template';
+  text: string;
+  rounds_cited: number[];
+  error?: string;
+  provider: string;
+  model: string;
+  requests: number;
+  tool_calls: { tool: string; args: Record<string, unknown> }[];
+  retried: boolean;
+  tokens: { prompt_tokens: number; completion_tokens: number };
+  seconds: number;
+  created_at: string;
+}
+export interface ReportStatus {
+  available: boolean;
+  provider: string | null;
+  model: string | null;
+  report: AiReport | null;
+}
 export interface MatchSummaryText {
   summary: { headline: string; points: FindingPoint[]; text: string; source: 'template' | 'llm'; narration_error?: string };
   findings: Finding[];

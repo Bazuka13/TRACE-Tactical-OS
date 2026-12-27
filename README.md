@@ -130,9 +130,32 @@ utility, the player of the match (with win probability added by their kills), cl
 the biggest swing, rounds lost from a winning position and deaths not seen coming. Each finding states
 only numbers it carries.
 
-A plain template writes the summary, so it needs nothing else. An LLM can be added to rephrase the
-points (`TRACE_LLM_PROVIDER`, `TRACE_LLM_MODEL`); its text is used only if every number in it is one the
-findings state. With no provider set nothing leaves the server.
+A plain template writes the summary, so it needs no LLM and viewing a match never calls one.
+
+## AI match report
+
+On request (owners and analysts, **Write AI report** on the match page), an LLM agent writes a coach's report: what
+decided the match, the key players, what each team should work on (`tracecore.insights.report`).
+
+- It gets the result and every finding, and can call read-only tools for more: team and player stats, any round in
+  detail, the biggest win-probability swings, the threat report, and a team's past matches (this organisation's or
+  the pro corpus).
+- Every number in the report must appear in the data it was given or a tool result; every round it cites as `[R5]`
+  must exist and becomes a link to the replay. A report that fails is sent back once, then the template is used.
+- It is written once and saved with the match (`analytics/ai_report.json`); **Rewrite** asks again.
+- It uses 2-5 requests, so it fits free tiers. Any provider with an OpenAI-compatible API works:
+
+| `TRACE_LLM_PROVIDER` | Key | Model |
+|---|---|---|
+| `groq` (free tier, default model) | `GROQ_API_KEY` | `openai/gpt-oss-120b` unless `TRACE_LLM_MODEL` is set |
+| `gemini` | `GEMINI_API_KEY` | `TRACE_LLM_MODEL` (the free tier may use prompts to improve Google's products) |
+| `openrouter` | `OPENROUTER_API_KEY` | `TRACE_LLM_MODEL` (`:free` models) |
+| `ollama` (local, no key) | none | `TRACE_LLM_MODEL` |
+| `openai_compatible` | `TRACE_LLM_API_KEY` | `TRACE_LLM_MODEL`, with `TRACE_LLM_BASE_URL` |
+
+Put these in `.env` (see `.env.example`). Only the match's statistics, with team and player names, are sent. To
+measure a provider on local matches: `python -m tracecore.insights report --n 6` (pass rate, requests, time, tokens,
+and each report beside the template for a blind read in `data/report_eval/`).
 
 ## Quick start (local development)
 
@@ -188,7 +211,7 @@ point for the live (P5) and video (P6) phases.
 | `TRACE_HOME` | repo root | Folder containing `data/` and `models/` |
 | `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000` | Browser origins allowed by CORS |
 | `MAX_UPLOAD_MB` | `2048` | Maximum demo upload size |
-| `TRACE_LLM_PROVIDER`, `TRACE_LLM_MODEL` | unset | Optional LLM that rephrases the match summary (template only when unset) |
+| `TRACE_LLM_PROVIDER`, `TRACE_LLM_MODEL`, key | unset | LLM for the AI match report (see AI match report); off when unset |
 
 ## Platform services (database, storage, jobs)
 
@@ -250,6 +273,8 @@ token is returned by sign-in). With several organisations, pick one with the `X-
 | `GET` | `/api/v1/matches/{id}/rounds/{n}/replay` | one round for the 2D replay (radar positions and state of the 10 players every frame, kills, utility, bomb; `frames.risk` = each player's death risk when the threat model is installed) |
 | `GET` | `/api/v1/matches/{id}/winprob` | T win probability through every round (about two points a second) and the kills that moved it most |
 | `GET` | `/api/v1/matches/{id}/threat` | every death with the risk the threat model gave one second before; per player average risk and deaths not seen coming |
+| `GET` | `/api/v1/matches/{id}/report` | the saved AI report, and whether a provider is configured |
+| `POST` | `/api/v1/matches/{id}/report` | write the AI report (owners, analysts); `?refresh=true` writes it again |
 | `GET` | `/api/v1/matches/{id}/summary` | the written summary (headline, key points with rounds and replay moments) and every finding behind it |
 | `GET` | `/api/v1/scouting/teams?source=` | teams that can be scouted, with their maps |
 | `GET` | `/api/v1/scouting?team=&map=&source=` | scouting report: `source=org` (this organisation's matches) or `pro` (the pro corpus) |

@@ -437,7 +437,7 @@ workspace works end to end. Until P8, the frontend is kept functional rather tha
 
 | Decision | Default in this plan |
 |---|---|
-| LLM provider (P3e report, P5 captions) | None until the owner chooses; the template summary works without one |
+| LLM provider (P3e report, P5 captions) | A free tier through one OpenAI-compatible client: Groq (`openai/gpt-oss-120b`) by default; Gemini, OpenRouter, a local Ollama or any compatible URL by setting. No paid provider |
 | Games | CS2 only; keep the schema game-agnostic |
 | Hosting | Single server with Docker Compose first; a GPU (local or rented) for CV and DL training |
 | Auth | Self-hosted Keycloak (no per-user cost) |

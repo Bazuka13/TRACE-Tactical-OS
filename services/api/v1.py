@@ -267,11 +267,9 @@ def match_winprob(match_id: str, ctx: Ctx = Depends(org_ctx('view'))):
 
 
 @lru_cache(maxsize=16)
-def _summary(match_id, store_prefix, parser_version, map_name, team_names, model_ids):
-    """Findings and the written summary of a match (tracecore.insights), from its analytics plus the
-    win-probability and threat outputs when those models are installed."""
-    from tracecore.insights import match_findings, summarize
-    from tracecore.insights.llm import narrator
+def _match_data(match_id, store_prefix, parser_version, map_name, team_names, model_ids):
+    """What the findings and the AI report read: the match analytics plus the win-probability and threat outputs
+    when those models are installed."""
     m = Match(id=uuid.UUID(match_id), store_prefix=store_prefix)
     data = {'map_name': map_name, 'team_names': list(team_names)}
     for name in ('players', 'rounds', 'teams', 'player_rounds'):
@@ -288,23 +286,138 @@ def _summary(match_id, store_prefix, parser_version, map_name, team_names, model
             data['deaths'] = _threat(match_id, store_prefix, parser_version, map_name, threat_id)[0]
         except HTTPException:
             pass  # no line-of-sight data for this match
-    findings = match_findings(data)
-    return summarize(findings, narrator()), [f.to_dict() for f in findings]
+    return data
+
+
+def _data_key(m):
+    from tracecore.models import threat, winprob
+    wm, tm = winprob.load(), threat.load()
+    ids = (winprob.model_id(wm) if wm else None, threat.model_id(tm) if tm else None)
+    return (str(m.id), m.store_prefix, m.parser_version, m.map_name, (m.team0_name, m.team1_name), ids)
+
+
+@lru_cache(maxsize=16)
+def _summary(*key):
+    """Findings and the written summary of a match (tracecore.insights). The template only: an LLM is used for the
+    AI report, which someone asks for, so viewing matches never spends a provider's quota."""
+    from tracecore.insights import match_findings, summarize
+    findings = match_findings(_match_data(*key))
+    return summarize(findings), [f.to_dict() for f in findings]
 
 
 @router.get('/matches/{match_id}/summary')
 def match_summary_text(match_id: str, ctx: Ctx = Depends(org_ctx('view'))):
     """The written match summary (headline and key points, each with its rounds and replay moment) and every
-    finding behind it. Written by a plain template; rephrased by an LLM only when one is configured and its
-    text states no number the findings do not."""
-    from tracecore.models import threat, winprob
+    finding behind it, written by a plain template from the findings."""
+    with session_scope() as s:
+        key = _data_key(_ready_match(s, match_id, ctx))
+    summary, findings = _summary(*key)
+    return {'summary': summary, 'findings': findings}
+
+
+REPORT_FILE = 'analytics/ai_report.json'
+_report_locks = {}
+
+
+def _saved_report(m):
+    """The AI report saved with the match store, or None."""
+    import json
+    from tracecore.parse import store
+    from traceplatform.storage import get_storage
+    local = store.match_dir(str(m.id)) / REPORT_FILE
+    if local.exists():
+        return json.loads(local.read_text(encoding='utf-8'))
+    if m.store_prefix:
+        st = get_storage()
+        if st.exists(m.store_prefix + REPORT_FILE):
+            return json.loads(st.get_bytes(m.store_prefix + REPORT_FILE).decode('utf-8'))
+    return None
+
+
+def _save_report(m, report):
+    import json
+    from tracecore.parse import store
+    from traceplatform.storage import get_storage
+    raw = json.dumps(report, ensure_ascii=False, indent=1).encode('utf-8')
+    if m.store_prefix:
+        get_storage().put_bytes(m.store_prefix + REPORT_FILE, raw)
+    d = store.match_dir(str(m.id))
+    if (d / 'meta.json').exists() or not m.store_prefix:
+        (d / 'analytics').mkdir(parents=True, exist_ok=True)
+        (d / REPORT_FILE).write_bytes(raw)
+
+
+def _report_status():
+    from tracecore.insights import llm
+    s = llm.settings()
+    return {'available': s is not None, 'provider': s[0] if s else None, 'model': s[2] if s else None}
+
+
+@router.get('/matches/{match_id}/report')
+def match_report(match_id: str, ctx: Ctx = Depends(org_ctx('view'))):
+    """The AI match report if one was written, and whether an LLM provider is configured to write one."""
     with session_scope() as s:
         m = _ready_match(s, match_id, ctx)
-        key = (str(m.id), m.store_prefix, m.parser_version, m.map_name, (m.team0_name, m.team1_name))
-    wm, tm = winprob.load(), threat.load()
-    ids = (winprob.model_id(wm) if wm else None, threat.model_id(tm) if tm else None)
-    summary, findings = _summary(*key, ids)
-    return {'summary': summary, 'findings': findings}
+        s.expunge(m)
+    return {**_report_status(), 'report': _saved_report(m)}
+
+
+@router.post('/matches/{match_id}/report')
+async def write_match_report(match_id: str, refresh: bool = False, ctx: Ctx = Depends(org_ctx('upload'))):
+    """Write the AI match report (owners and analysts): an LLM agent reads the match through read-only tools,
+    every number in its text is checked against the data, and the report is saved with the match. Sends the
+    match's statistics (team and player names included) to the configured provider; nothing else."""
+    import threading
+    from tracecore.analytics import scouting
+    from tracecore.insights import llm, match_findings
+    from tracecore.insights.report import MatchTools, write_report
+    chat = llm.client()
+    if chat is None:
+        raise HTTPException(409, 'no LLM provider is configured (TRACE_LLM_PROVIDER); the summary uses the template')
+    with session_scope() as s:
+        m = _ready_match(s, match_id, ctx)
+        key = _data_key(m)
+        s.expunge(m)
+        org_ids = [str(x.id) for x in s.scalars(select(Match).where(Match.org_id == ctx.org_id, Match.status == 'ready',
+                                                                     Match.id != m.id))]
+    if not refresh:
+        saved = _saved_report(m)
+        if saved:
+            return {**_report_status(), 'report': saved}
+
+    def history(team, map_name, source):
+        if source == 'pro':
+            return _pro_report(team.strip().lower(), map_name, len(scouting.corpus_matches()))
+        ids = []
+        with session_scope() as s:
+            for x in s.scalars(select(Match).where(Match.id.in_([uuid.UUID(i) for i in org_ids]))):
+                try:
+                    local_store(x)
+                    ids.append(str(x.id))
+                except Exception:  # noqa: BLE001  (a match whose files are gone is left out)
+                    continue
+        return scouting.report(team, map_name=map_name, match_ids=ids) if ids else None
+
+    def run():
+        lock = _report_locks.setdefault(str(m.id), threading.Lock())
+        with lock:  # one report at a time per match: a double click must not spend the quota twice
+            if not refresh and (saved := _saved_report(m)):
+                return saved
+            data = _match_data(*key)
+            tools = MatchTools(data, match_findings(data), history=history)
+            rep = write_report(tools, chat)
+            if rep['source'] == 'llm':
+                _save_report(m, rep)
+            return rep
+
+    try:
+        rep = await asyncio.to_thread(run)
+    except llm.RateLimited as e:
+        wait = (' Try again in %d s.' % e.retry_after) if e.retry_after else ' Try again later.'
+        raise HTTPException(429, "The AI provider's free quota is used up for now." + wait)
+    except llm.LLMError as e:
+        raise HTTPException(502, 'The AI provider failed: %s' % e)
+    return {**_report_status(), 'report': rep}
 
 
 @router.get('/matches/{match_id}/rounds/{round_num}/replay')

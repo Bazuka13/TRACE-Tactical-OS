@@ -76,16 +76,15 @@ def test_summary_keeps_narration_only_with_the_findings_numbers():
     assert summarize(fs)['points'][0]['rounds'] == [3, 4]  # points always come from the findings
 
 
-def test_llm_is_off_unless_a_known_provider_is_set(monkeypatch):
-    monkeypatch.delenv('TRACE_LLM_PROVIDER', raising=False)
-    assert llm.narrator() is None
-    monkeypatch.setenv('TRACE_LLM_PROVIDER', 'nope')
-    assert llm.narrator() is None
+def test_narrator_rephrases_with_the_findings_only():
     seen = {}
-    monkeypatch.setitem(llm.PROVIDERS, 'fake', lambda prompt, model: seen.setdefault('prompt', prompt) and 'ok')
-    monkeypatch.setenv('TRACE_LLM_PROVIDER', 'fake')
+
+    class Chat:
+        def chat(self, messages, **kw):
+            seen['prompt'] = messages[0]['content']
+            return {'content': ' A beat B 13-7 on Nuke. ', 'tool_calls': [], 'usage': {}}
     pts = [f.to_dict() for f in _findings()[1:]]
-    assert llm.narrator()('A beat B 13-7 on Nuke.', pts) == 'ok'
+    assert llm.narrator(Chat())('A beat B 13-7 on Nuke.', pts) == 'A beat B 13-7 on Nuke.'
     assert 'A beat B 13-7 on Nuke.' in seen['prompt'] and '"opening_kills": 14' in seen['prompt']
 
 
