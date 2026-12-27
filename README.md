@@ -148,8 +148,9 @@ decided the match, the key players, what each team should work on (`tracecore.in
 | `TRACE_LLM_PROVIDER` | Key | Model |
 |---|---|---|
 | `groq` (free tier, default model) | `GROQ_API_KEY` | `openai/gpt-oss-120b` unless `TRACE_LLM_MODEL` is set |
+| `nvidia` (free for prototyping) | `NVIDIA_API_KEY` | `TRACE_LLM_MODEL` (an open model from build.nvidia.com) |
+| `openrouter` (free models) | `OPENROUTER_API_KEY` | `openrouter/free` (picks a free model that can call tools) unless set |
 | `gemini` | `GEMINI_API_KEY` | `TRACE_LLM_MODEL` (the free tier may use prompts to improve Google's products) |
-| `openrouter` | `OPENROUTER_API_KEY` | `TRACE_LLM_MODEL` (`:free` models) |
 | `ollama` (local, no key) | none | `TRACE_LLM_MODEL` |
 | `openai_compatible` | `TRACE_LLM_API_KEY` | `TRACE_LLM_MODEL`, with `TRACE_LLM_BASE_URL` |
 

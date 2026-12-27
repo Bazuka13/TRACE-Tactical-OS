@@ -2,14 +2,19 @@
 """The LLM connection: one client for any provider with an OpenAI-compatible chat API (Groq, Gemini, OpenRouter,
 a local Ollama, or any other base URL). Off unless TRACE_LLM_PROVIDER is set; nothing leaves the server before.
 
-  TRACE_LLM_PROVIDER   groq | gemini | openrouter | ollama | openai_compatible
-  TRACE_LLM_MODEL      model name (groq has a default; the others need one)
-  TRACE_LLM_API_KEY    the key; or the provider's own variable (GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY)
+  TRACE_LLM_PROVIDER   groq | nvidia | openrouter | gemini | ollama | openai_compatible
+  TRACE_LLM_MODEL      model name (groq and openrouter have defaults; the others need one)
+  TRACE_LLM_API_KEY    the key; or the provider's own variable (GROQ_API_KEY, NVIDIA_API_KEY, OPENROUTER_API_KEY,
+                       GEMINI_API_KEY)
   TRACE_LLM_BASE_URL   only for openai_compatible (or to override a preset)
 
-Free tiers (December 2026): Groq's free plan serves open-weights models such as openai/gpt-oss-120b with tool
-calling, at about 100 requests a day; Gemini's free tier may use prompts to improve Google's products, so it is not
-the default for a team's private matches. Limits change: check the provider's console.
+Free tiers (December 2026; they change, check the provider's console):
+- groq: open-weights models such as openai/gpt-oss-120b with tool calling, about 100 requests a day.
+- nvidia: build.nvidia.com, many open models, about 40 requests a minute, for prototyping.
+- openrouter: the openrouter/free router picks a free model that supports the request's tools; about 50 requests a
+  day without a top-up.
+- gemini: the free tier may use prompts to improve Google's products, and was overloaded when tested.
+A report takes 2-5 requests.
 
 Two uses: `narrator()` rephrases the template summary in one request; `client()` is what the report agent
 (tracecore.insights.report) talks to.
@@ -25,8 +30,9 @@ log = logging.getLogger('trace.insights')
 
 PRESETS = {
     'groq': {'base_url': 'https://api.groq.com/openai/v1', 'key_env': 'GROQ_API_KEY', 'model': 'openai/gpt-oss-120b'},
+    'nvidia': {'base_url': 'https://integrate.api.nvidia.com/v1', 'key_env': 'NVIDIA_API_KEY', 'model': None},
+    'openrouter': {'base_url': 'https://openrouter.ai/api/v1', 'key_env': 'OPENROUTER_API_KEY', 'model': 'openrouter/free'},
     'gemini': {'base_url': 'https://generativelanguage.googleapis.com/v1beta/openai', 'key_env': 'GEMINI_API_KEY', 'model': None},
-    'openrouter': {'base_url': 'https://openrouter.ai/api/v1', 'key_env': 'OPENROUTER_API_KEY', 'model': None},
     'ollama': {'base_url': 'http://localhost:11434/v1', 'key_env': None, 'model': None},
     'openai_compatible': {'base_url': None, 'key_env': None, 'model': None},
 }

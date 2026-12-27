@@ -115,7 +115,8 @@ def test_agent_stops_calling_tools_after_its_budget():
 
 
 def test_provider_settings(monkeypatch):
-    for k in ('TRACE_LLM_PROVIDER', 'TRACE_LLM_MODEL', 'TRACE_LLM_API_KEY', 'TRACE_LLM_BASE_URL', 'GROQ_API_KEY', 'GEMINI_API_KEY'):
+    for k in ('TRACE_LLM_PROVIDER', 'TRACE_LLM_MODEL', 'TRACE_LLM_API_KEY', 'TRACE_LLM_BASE_URL', 'GROQ_API_KEY', 'GEMINI_API_KEY',
+              'OPENROUTER_API_KEY', 'NVIDIA_API_KEY'):
         monkeypatch.delenv(k, raising=False)
     assert llm.client() is None and llm.narrator() is None  # off: nothing leaves the server
     monkeypatch.setenv('TRACE_LLM_PROVIDER', 'groq')
@@ -127,6 +128,12 @@ def test_provider_settings(monkeypatch):
     monkeypatch.setenv('TRACE_LLM_PROVIDER', 'gemini')
     monkeypatch.setenv('GEMINI_API_KEY', 'test-key-not-real')
     assert llm.client() is None  # gemini needs TRACE_LLM_MODEL
+    monkeypatch.setenv('TRACE_LLM_PROVIDER', 'openrouter')
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'test-key-not-real')
+    assert llm.client().model == 'openrouter/free'  # the router picks a free model that can call tools
+    monkeypatch.setenv('TRACE_LLM_PROVIDER', 'nvidia')
+    monkeypatch.setenv('NVIDIA_API_KEY', 'test-key-not-real')
+    assert llm.client() is None  # nvidia needs TRACE_LLM_MODEL
     monkeypatch.setenv('TRACE_LLM_PROVIDER', 'ollama')
     monkeypatch.setenv('TRACE_LLM_MODEL', 'qwen3:8b')
     assert llm.client().base_url == 'http://localhost:11434/v1'  # local: no key needed

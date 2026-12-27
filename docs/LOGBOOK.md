@@ -52,6 +52,7 @@ It lets us compare what we first thought against where we are now.
 | 029 | 2026-12-27 | P3d | STAGE-END | Match summary live (20 finding types, template text, guarded LLM hook); legacy code removed (last at `b72f530`); MVP: 303 MB demo to full match page in 33 s |
 | 030 | 2026-12-27 | P3e | STAGE-START + DECISION | AI match report: LLM agent with read-only tools over the match data and retrieval over past matches, number and citation guard; provider to be chosen by the owner |
 | 031 | 2026-12-27 | P3e | DECISION + CHANGE | Free LLM provider through one OpenAI-compatible client (Groq gpt-oss-120b by default); report agent, guard, endpoints and web card built; real-model evaluation waits for a key |
+| 032 | 2026-12-27 | P3e | ISSUE + CHANGE | Gemini key on the free tier (Pro models blocked, free models overloaded); free providers surveyed; nvidia and openrouter/free presets added; Groq stays the default |
 
 ---
 
@@ -1783,3 +1784,32 @@ P3d was merged into master as PR #8.
   and the card ran together. The report for Match03 rendered with working citations, in 2 requests and 1.1 s.
 - **Not yet measured:** no real model has run, because that needs the owner's free key in `.env`. The exit checks of
   P3e are still open: pass rate, blind comparison, latency and requests on real matches.
+
+
+---
+
+## Entry 032 — P3e: Gemini test, free providers surveyed
+
+**Date:** 2026-12-27  **Type:** ISSUE + CHANGE  **Phase:** P3e  **Branch:** `phase3e-ai-report`
+
+### 32.1 Gemini test (the owner's key)
+- **Key:** it is valid and lists 75 models.
+- **Gemini 4 Neon** (the Pro-plan model): every request hit quota errors named "FreeTier". The key's project has no
+  billing, so paid models have no quota. The Pro plan's monthly API credits need billing on the project, with a $5
+  prepaid balance, which is not free.
+- **Free models:** Gemini 3.8 Flash answered 503 ("high demand"). Hydrogen and Flash-latest timed out after 75-150 s.
+- **Changes:** the client now retries 500/502/503/504 twice, report requests allow 8192 tokens (thinking models
+  count their reasoning in it), and a cut-off answer fails the check.
+- **Decision:** the owner will supply a free Groq key. The project needs a normal free tier, not high limits.
+
+### 32.2 Free providers, December 2026 (from provider docs and third-party trackers; limits change)
+| Provider | Free terms | Tool calling | Verdict |
+|---|---|---|---|
+| Groq | about 100 requests a day on gpt-oss-120b / 20b and Qwen | in Groq's docs | default |
+| NVIDIA build.nvidia.com | free for prototyping, about 40 requests a minute, many open models | reported, check per model | preset `nvidia` |
+| OpenRouter `:free` | about 50 requests a day (1,000 after a $10 top-up), small set of free models | the `openrouter/free` router picks one that can | preset, default model `openrouter/free` |
+| Gemini free tier | Flash-class models; prompts may improve Google's products | yes | overloaded when tested |
+| Mistral | free API keys unclear since the Experiment plan changed | — | not added |
+| GitHub Models | reported retired in July 2026 | — | not added |
+| Cerebras | trial credit with a card | — | not added |
+| Local (Ollama) | free | depends on model | slow without a GPU |
