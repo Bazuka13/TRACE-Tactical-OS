@@ -206,6 +206,30 @@ evaluation. **A deep model ships only if it beats its baseline on the held-out t
   prioritises those findings in match reports, coach notes and live captions. Every
   sentence links back to the rounds and ticks behind it.
 
+### 5.4 AI match report (agent, P3e)
+- **What it adds:** the template summary (P3d) states findings one by one. The agent writes a coach-style
+  report: what decided the match, why, and what to work on, with evidence for each claim.
+- **Source of truth:** the findings engine, the exact analytics and the models. The LLM never reads raw demo
+  data and never computes a number itself.
+- **Tools the agent can call (read-only, limited to the user's organisation):**
+  - this match's findings, team and player stats, one round in detail (buys, kills, plants, win-probability
+    curve), the biggest swings and the threat report;
+  - retrieval over past matches: the organisation's own matches and the pro corpus, by team, map, player or
+    kind of finding ("how often do they lose retakes on B?"). It uses structured queries over the stored
+    analytics first. A vector index over finding texts is added only if those queries miss what coaches ask.
+- **Accuracy guard:**
+  - Every number in the report must appear in a tool result from this run. Every claim cites its rounds,
+    which become links in the web app.
+  - A report that fails the check is retried once, then falls back to the template.
+- **Measured before it ships, on a fixed set of matches:**
+  - number-check pass rate and claim accuracy, checked automatically against the stats;
+  - time to first word and to the full report, and cost per report;
+  - a blind comparison with the template summary.
+- **Privacy and cost:**
+  - Nothing is sent to a provider unless the organisation turns the report on.
+  - Reports are cached per match and model version.
+  - A larger model writes reports; a small, fast one is kept for live captions (P5).
+
 ---
 
 ## 6. Evaluation (replaces the "proof" scripts)
@@ -395,6 +419,7 @@ Each phase ends with something usable and a clear exit check.
 | **P1 — Data foundation** (≈2–3 wks) | Rich parser, 3D visibility, all maps, event model, validation suite, Postgres + storage schema, worker queue, corpus downloader; ingest ~300 matches | 300+ matches processed automatically, validation report clean, parser golden tests |
 | **P2 — Exact analytics** (≈2 wks) | §5.1 stats, round reconstruction, economy, trades, utility, heatmaps, scouting queries | Stats match a trusted reference (e.g. scoreboard/HLTV) on sampled matches |
 | **P3 — Platform + Team app MVP** (≈3–4 wks) | Auth, orgs, upload flow, API v1, frontend rebuild for the team workspace, M1 retrained on the new data, existing threat model on new features, LLM match summary | **MVP:** a team uploads a demo and gets the full match page in < 3 min |
+| **P3e — AI match report** (≈1–2 wks) | Agent with read-only tools over the match data and retrieval over past matches (§5.4), number and citation guard, streaming report on the match page, evaluation on a fixed match set | Every number in the report is backed by a tool result; it beats the template in a blind read; latency and cost per report measured |
 | **P4 — Models v2** (≈3–4 wks, overlaps P3) | Dense labels, evaluation harness, TRACE-ST multi-task (M2/M4/M6), WPA (M8), roles (M7), highlights (M9), mistakes (M10), ONNX export | Each shipped model beats its baseline on time-based test; calibration ECE within target |
 | **P5 — Live & broadcast** (≈3 wks) | `services/live`, GSI from observer, delay buffer, overlays, control room, watch page | A live (or simulated live from demo) match drives overlays in OBS at p95 < 250 ms |
 | **P6 — Video CV v2** (≈4 wks, GPU) | Synthetic renderer, auto-labelling via demo–VOD alignment, detector, tracker, auto-calibration, HUD OCR, VOD sync | Position error and ID-switch targets met on held-out VODs; VOD-only upload produces analysis |
@@ -412,6 +437,7 @@ workspace works end to end. Until P8, the frontend is kept functional rather tha
 
 | Decision | Default in this plan |
 |---|---|
+| LLM provider (P3e report, P5 captions) | None until the owner chooses; the template summary works without one |
 | Games | CS2 only; keep the schema game-agnostic |
 | Hosting | Single server with Docker Compose first; a GPU (local or rented) for CV and DL training |
 | Auth | Self-hosted Keycloak (no per-user cost) |

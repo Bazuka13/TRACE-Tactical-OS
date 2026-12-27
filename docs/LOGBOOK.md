@@ -50,6 +50,7 @@ It lets us compare what we first thought against where we are now.
 | 027 | 2026-12-27 | P3c | STAGE-END | Win probability v2 (test log-loss 0.455 vs 0.519) and threat model v2 (PR-AUC 0.370 vs 0.197) on the corpus; match page gets win chart, swings, danger rings, off-guard deaths |
 | 028 | 2026-12-27 | P3d | STAGE-START + DECISION | Match summary from rule-based findings (plain template, optional LLM that may only rephrase them); legacy API, web app and old pipeline removed (tag `legacy-dashboard`); MVP timing check |
 | 029 | 2026-12-27 | P3d | STAGE-END | Match summary live (20 finding types, template text, guarded LLM hook); legacy code removed (last at `b72f530`); MVP: 303 MB demo to full match page in 33 s |
+| 030 | 2026-12-27 | P3e | STAGE-START + DECISION | AI match report: LLM agent with read-only tools over the match data and retrieval over past matches, number and citation guard; provider to be chosen by the owner |
 
 ---
 
@@ -1697,3 +1698,31 @@ local suite (569 passed) was the check.
 - **LLM provider for the summary:** the owner's choice (or none). The hook and the number guard are in place.
 - **Next phase:** P4 models v2: per-map calibration (Ancient, Anubis and Nuke ECE about 0.05), double-kill swings
   and denser threat labels.
+
+---
+
+## Entry 030 — P3e start: AI match report (agent)
+
+**Date:** 2026-12-27  **Type:** STAGE-START + DECISION  **Phase:** P3e  **Branch:** `phase3e-ai-report`
+
+P3d was merged into master as PR #8.
+
+### 30.1 Why
+- **Owner request:** use a real LLM, with agent techniques such as retrieval, to write the match report.
+- **Fit:** this extends the P3d summary. The template states findings one at a time; a report explains what
+  decided the match and what to work on.
+
+### 30.2 Decisions
+- **Grounding:** the findings engine and the exact analytics stay the source of truth. The LLM gets read-only
+  tools over them (plan §5.4) and never computes a number itself.
+- **Retrieval:**
+  - It starts as structured queries over stored analytics (team, map, player, kind of finding), across the
+    organisation's matches and the pro corpus.
+  - A vector index over finding texts is added only if coaches ask questions that structured queries miss.
+- **Guard:**
+  - Every number in the report must come from a tool result in the same run, and every claim cites rounds.
+  - A failing report is retried once, then the template is used.
+- **Evaluation before shipping:** a fixed set of matches, scored on number-check pass rate, claim accuracy,
+  latency, cost per report, and a blind comparison with the template.
+- **Provider:** the owner's choice, asked at the start of this stage. Nothing is built against a provider
+  until then.
