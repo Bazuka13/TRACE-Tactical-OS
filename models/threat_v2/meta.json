@@ -1,0 +1,272 @@
+{
+  "model": "threat",
+  "version": "2.0.0",
+  "id": "2.0.0-20261226T112233Z",
+  "trained_at": "2026-12-26T11:22:33Z",
+  "label": "player dies within 5 s",
+  "features": [
+    "side",
+    "hp",
+    "has_armor",
+    "helmet",
+    "kit",
+    "equip",
+    "weapon_active",
+    "weapon_best",
+    "scoped",
+    "ducking",
+    "walking",
+    "defusing",
+    "flashed",
+    "speed",
+    "hp_lost_2s",
+    "mates_alive",
+    "enemies_alive",
+    "mates_equip",
+    "enemies_equip",
+    "enemy_los",
+    "enemy_seeing_me",
+    "enemy_i_see",
+    "enemy_unseen_seeing_me",
+    "spotted_by_enemies",
+    "mate_los",
+    "nearest_enemy",
+    "nearest_mate",
+    "enemies_1000",
+    "mates_800",
+    "clock_s",
+    "time_left",
+    "planted",
+    "bomb_dist",
+    "map_code"
+  ],
+  "split": {
+    "by": "game build",
+    "train_below": 14141,
+    "test_from": 14165,
+    "maps": {
+      "train": 325,
+      "val": 38,
+      "test": 102
+    },
+    "rows": {
+      "train": 5221269,
+      "val": 605981,
+      "test": 1698489
+    }
+  },
+  "iterations": 522,
+  "params": {
+    "objective": "binary",
+    "metric": "binary_logloss",
+    "num_leaves": 63,
+    "learning_rate": 0.05,
+    "feature_fraction": 0.9,
+    "bagging_fraction": 0.8,
+    "bagging_freq": 1,
+    "min_child_samples": 1000,
+    "lambda_l2": 1.0,
+    "seed": 42,
+    "verbose": -1
+  },
+  "calibration": {
+    "val_log_loss_raw": 0.12574,
+    "val_log_loss_isotonic_crossfit": 0.12586,
+    "calibration": "none"
+  },
+  "chosen": "lightgbm",
+  "test": {
+    "base rate": {
+      "log_loss": 0.181,
+      "brier": 0.0422,
+      "ece": 0.0017,
+      "auc": 0.5,
+      "rows": 1698489,
+      "pr_auc": 0.0442,
+      "base_rate": 0.0442,
+      "precision_top5pct": 0.0442
+    },
+    "logistic (health, enemies, sight, distance)": {
+      "log_loss": 0.1474,
+      "brier": 0.0387,
+      "ece": 0.0056,
+      "auc": 0.8365,
+      "rows": 1698489,
+      "pr_auc": 0.197,
+      "base_rate": 0.0442,
+      "precision_top5pct": 0.2358
+    },
+    "lightgbm": {
+      "log_loss": 0.1242,
+      "brier": 0.0336,
+      "ece": 0.0009,
+      "auc": 0.8975,
+      "rows": 1698489,
+      "pr_auc": 0.37,
+      "base_rate": 0.0442,
+      "precision_top5pct": 0.3748
+    }
+  },
+  "test_slices": {
+    "by_map": {
+      "de_ancient": {
+        "log_loss": 0.1379,
+        "brier": 0.0375,
+        "ece": 0.0024,
+        "auc": 0.8862,
+        "rows": 158438,
+        "pr_auc": 0.3754,
+        "base_rate": 0.0493,
+        "precision_top5pct": 0.3851
+      },
+      "de_anubis": {
+        "log_loss": 0.1193,
+        "brier": 0.0323,
+        "ece": 0.0021,
+        "auc": 0.9038,
+        "rows": 196375,
+        "pr_auc": 0.3869,
+        "base_rate": 0.043,
+        "precision_top5pct": 0.3781
+      },
+      "de_cache": {
+        "log_loss": 0.1261,
+        "brier": 0.0339,
+        "ece": 0.0041,
+        "auc": 0.8938,
+        "rows": 217969,
+        "pr_auc": 0.3653,
+        "base_rate": 0.0443,
+        "precision_top5pct": 0.3693
+      },
+      "de_dust2": {
+        "log_loss": 0.1165,
+        "brier": 0.0312,
+        "ece": 0.0018,
+        "auc": 0.901,
+        "rows": 310109,
+        "pr_auc": 0.3794,
+        "base_rate": 0.0412,
+        "precision_top5pct": 0.3687
+      },
+      "de_inferno": {
+        "log_loss": 0.1099,
+        "brier": 0.0302,
+        "ece": 0.0025,
+        "auc": 0.9166,
+        "rows": 243229,
+        "pr_auc": 0.3724,
+        "base_rate": 0.0399,
+        "precision_top5pct": 0.3705
+      },
+      "de_mirage": {
+        "log_loss": 0.1303,
+        "brier": 0.0356,
+        "ece": 0.001,
+        "auc": 0.8958,
+        "rows": 407324,
+        "pr_auc": 0.3788,
+        "base_rate": 0.047,
+        "precision_top5pct": 0.3885
+      },
+      "de_nuke": {
+        "log_loss": 0.1399,
+        "brier": 0.037,
+        "ece": 0.002,
+        "auc": 0.8666,
+        "rows": 144466,
+        "pr_auc": 0.3235,
+        "base_rate": 0.0467,
+        "precision_top5pct": 0.3577
+      },
+      "de_overpass": {
+        "log_loss": 0.1018,
+        "brier": 0.0283,
+        "ece": 0.0066,
+        "auc": 0.9218,
+        "rows": 20579,
+        "pr_auc": 0.3406,
+        "base_rate": 0.0359,
+        "precision_top5pct": 0.3246
+      }
+    },
+    "by_phase": {
+      "0-30 s": {
+        "log_loss": 0.0701,
+        "brier": 0.0171,
+        "ece": 0.0005,
+        "auc": 0.9068,
+        "rows": 665172,
+        "pr_auc": 0.3044,
+        "base_rate": 0.0211,
+        "precision_top5pct": 0.2227
+      },
+      "30-60 s": {
+        "log_loss": 0.118,
+        "brier": 0.0309,
+        "ece": 0.001,
+        "auc": 0.8865,
+        "rows": 500718,
+        "pr_auc": 0.3531,
+        "base_rate": 0.0397,
+        "precision_top5pct": 0.3374
+      },
+      "60 s+": {
+        "log_loss": 0.2047,
+        "brier": 0.0585,
+        "ece": 0.0019,
+        "auc": 0.8598,
+        "rows": 351781,
+        "pr_auc": 0.4119,
+        "base_rate": 0.0801,
+        "precision_top5pct": 0.4972
+      },
+      "post_plant": {
+        "log_loss": 0.1839,
+        "brier": 0.0534,
+        "ece": 0.0051,
+        "auc": 0.881,
+        "rows": 180818,
+        "pr_auc": 0.3793,
+        "base_rate": 0.0717,
+        "precision_top5pct": 0.462
+      }
+    }
+  },
+  "importance": {
+    "nearest_enemy": 0.4188,
+    "enemy_los": 0.1269,
+    "mates_alive": 0.0664,
+    "enemies_1000": 0.0508,
+    "mates_equip": 0.0461,
+    "map_code": 0.0321,
+    "speed": 0.0288,
+    "enemies_equip": 0.0263,
+    "hp": 0.0223,
+    "hp_lost_2s": 0.0205,
+    "time_left": 0.0193,
+    "nearest_mate": 0.0178,
+    "clock_s": 0.0168,
+    "walking": 0.0156,
+    "weapon_active": 0.0153,
+    "enemy_seeing_me": 0.0134,
+    "equip": 0.0132,
+    "flashed": 0.013,
+    "bomb_dist": 0.0104,
+    "enemies_alive": 0.0084,
+    "spotted_by_enemies": 0.005,
+    "side": 0.0027,
+    "mate_los": 0.0022,
+    "mates_800": 0.0021,
+    "has_armor": 0.0012,
+    "helmet": 0.0009,
+    "enemy_unseen_seeing_me": 0.0008,
+    "enemy_i_see": 0.0007,
+    "weapon_best": 0.0006,
+    "ducking": 0.0005,
+    "kit": 0.0004,
+    "scoped": 0.0003,
+    "defusing": 0.0002,
+    "planted": 0.0002
+  }
+}

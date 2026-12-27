@@ -46,6 +46,8 @@ It lets us compare what we first thought against where we are now.
 | 023 | 2026-12-26 | P3b | STAGE-START | Team web app: routed React app on API v1, replay from the v2 match store |
 | 024 | 2026-12-26 | P3b | STAGE-END + ISSUE | Team web app live: sign-in, library with live progress, match page, 2D replay, heatmaps, scouting, settings; 202 MB demo ready in 18 s |
 | 025 | 2026-12-26 | Plan | CHANGE | New phase P8 Design & UX overhaul after the functional phases (research-led, no "AI slop"); hardening becomes P9 |
+| 026 | 2026-12-26 | P3c | STAGE-START + DECISION | Win probability v2 on the 465-map corpus (time-based split by game build), per-round graph; threat model on v2 features next |
+| 027 | 2026-12-27 | P3c | STAGE-END | Win probability v2 (test log-loss 0.455 vs 0.519) and threat model v2 (PR-AUC 0.370 vs 0.197) on the corpus; match page gets win chart, swings, danger rings, off-guard deaths |
 
 ---
 
@@ -1386,3 +1388,136 @@ and a stable product to design for.
   keyboard-first analysis and WCAG 2.2 AA.
 - Deliverables: design system and Storybook, website and every workspace redesigned, visual regression tests.
 - Exit check: the owner approves, 3-5 real users finish key tasks unaided, Lighthouse accessibility 95+.
+
+
+---
+
+## Entry 026 — P3c start: models on the corpus
+
+**Date:** 2026-12-26  **Type:** STAGE-START + DECISION  **Phase:** P3c  **Branch:** `phase3c-models`
+
+P3a-P3b were merged into master as PR #6. GitHub did not run CI on that PR: the jobs were not started because the
+account is locked for billing. The local suite (562) was the check.
+
+### 26.1 Where the models stand
+- The win model (LightGBM, `models/win_lgb.txt`) and the threat model (CatBoost ambush model) were trained on the
+  18 local Mirage demos. They used the old tick format and 2D wall segments (`tracecore.features`, `labels`,
+  `dataset`, `ml/train_*.py`).
+- The corpus now has 465 maps on 10 maps in the v2 store, with equipment, health, armour, kits, bomb events and
+  3D lines of sight (`visibility.parquet`).
+
+### 26.2 Plan
+- **P3c-1 Win probability v2 (M1)**
+  - Model `tracecore.models.winprob`: features per frame straight from the v2 store. Players alive, health,
+    armour and helmets, equipment value, kits, time left (round or bomb timer), bomb planted and site,
+    distance from the bomb to the nearest attacker and defender, and the map.
+  - Label: did T win the round.
+  - LightGBM with isotonic calibration on the validation split.
+  - **Time-based split by game build:** the build only goes up with time and agrees with the event years.
+    Train is builds below 14141 (about 70% of maps), validation is 14141-14164 (about 10%), and test is 14165
+    and newer (about 20%).
+  - Report log-loss, Brier, ECE and AUC against simple baselines, overall and per map.
+  - A per-round probability series is written into the match store during processing and also computed on
+    request for older matches. The API serves it, and the match page draws it: the replay gets a curve with a
+    time cursor and kill markers, and the overview gets the biggest swings.
+- **P3c-2 Threat model on v2 features:** labels from damage events, and features from the 3D visibility masks
+  instead of 2D walls. Retrained on the corpus and evaluated the same way. Shown in the replay; then the old
+  dashboard and its tick format can go in P3d.
+
+### 26.3 Exit check
+On the newest-build test maps the calibrated model beats the baselines in log-loss and Brier with ECE < 0.03.
+The match page shows the graph for an uploaded demo.
+
+
+---
+
+## Entry 027 — P3c end: win probability and threat on the corpus
+
+**Date:** 2026-12-27  **Type:** STAGE-END  **Phase:** P3c  **Branch:** `phase3c-models`
+
+### 27.1 What was built
+- **`tracecore.models`**, a new package with three parts:
+  - `winprob`: round win probability (M1 v2).
+  - `threat`: player death risk in the next 5 s (the M2 baseline that replaces the old ambush label).
+  - `python -m tracecore.models <model> train | report`.
+  - Both models read the v2 store directly (frames, rounds, bomb, kills, visibility). Each model folder holds
+    `model.txt`, `calibrator.joblib` and `meta.json`; the meta records the split, settings, test metrics by
+    map and round phase, and feature importance.
+- **Split:** by game build, which only goes up with time.
+  - Train: builds below 14141, 325 maps.
+  - Validation: 14141-14164, 38 maps. Used for early stopping and for choosing settings and calibration.
+  - Test: 14165 and newer, 102 maps, only reported.
+  - The build agrees with the event years: 2024 is 13985-14055, 2025 is 14059-14126 and 2026 is 14129-14200.
+- **Calibration rule:** isotonic is fitted on half of the validation matches and scored on the other half.
+  It is used only if that lowers log-loss. Neither model gained from it (win 0.4510 raw vs 0.4600; threat
+  0.1257 vs 0.1259), so both use the raw LightGBM output.
+- **Platform:**
+  - Processing saves the win series (`analytics/winprob.parquet`, tagged with the model id). A match
+    processed earlier, or with another model id, is computed on request and cached.
+  - New endpoints: `GET /matches/{id}/winprob` (series per round plus kill swings) and
+    `GET /matches/{id}/threat` (every death with the risk one second before, and per-player summary).
+  - The replay payload gains `frames.risk`.
+- **Web app:**
+  - Replay: a win-probability curve under the radar (click to jump; kills as dots in the killer's side
+    colour), the live T/CT win chance, red danger rings (shown from 15% risk; they thicken with the risk;
+    can be switched off) and risk in the player list.
+  - Overview: the first team's chance round by round, "Biggest swings", "Caught off guard" and
+    "Danger by player"; clicking an entry opens the replay just before it.
+
+### 27.2 Results on the test set (102 maps, newest builds)
+**Win probability** (426,582 frames, one in five frames, about 2 a second):
+
+| Model | Log-loss | Brier | ECE | AUC |
+|---|---|---|---|---|
+| Constant | 0.695 | 0.251 | 0.032 | 0.50 |
+| Alive-count table (T alive, CT alive, planted) | 0.519 | 0.180 | 0.020 | 0.784 |
+| Logistic (alive, time, bomb) | 0.525 | 0.182 | 0.030 | 0.786 |
+| **LightGBM v2** (284 trees, monotone) | **0.455** | **0.154** | **0.013** | **0.855** |
+
+- By phase (log-loss): 0-30 s 0.579, 30-60 s 0.504, 60 s+ 0.413, after the plant 0.191. ECE is
+  0.014-0.019 in every phase.
+- Main inputs by gain: equipment share 55%, alive difference 18%, CT distance to the bomb 6%, armour.
+- The settings were chosen on validation: monotone constraints (more players, health or equipment can never
+  lower a side's chance) with 31 leaves, learning rate 0.03 and min 2,000 rows per leaf. That gave val
+  log-loss 0.4510 against 0.4561 for the first settings. The first run with isotonic fitted on validation
+  scored 0.464 on test.
+
+**Threat** (1,698,489 living player-frames, one frame a second; 4.6% die within 5 s):
+
+| Model | Log-loss | Brier | ECE | AUC | PR-AUC | Hit rate of top-5% alerts |
+|---|---|---|---|---|---|---|
+| Base rate | 0.181 | 0.042 | 0.002 | 0.50 | 0.044 | 4.4% |
+| Logistic (health, enemies, sight, distance) | 0.147 | 0.039 | 0.006 | 0.837 | 0.197 | 23.6% |
+| **LightGBM v2** (522 trees) | **0.124** | **0.034** | **0.001** | **0.898** | **0.370** | **37.5%** |
+
+- PR-AUC per map is 0.32 (Nuke) to 0.39 (Anubis); per phase it is 0.30 early to 0.41 late.
+- Main inputs: nearest enemy (3D distance) 42%, enemies with a clear line 13%, teammates alive, enemies
+  within 1000 units.
+- For comparison, the old ambush model (entry 002) had test PR-AUC 0.259 at base rate 0.05. That was a
+  different label (hit from an unseen angle) on 18 Mirage demos with 11 test positives, so the two are not
+  directly comparable.
+
+### 27.3 Checked
+- Full suite: **569 passed** (8 new). Web app type-checks and builds (index 90 KB gzip).
+- Unit tests:
+  - `tests/test_winprob.py`: features on a hand-made match, metrics, kill swings, and a small model
+    trained and scored on Match14.
+  - `tests/test_threat.py`: sight-line features on a hand-made match where it is known who sees whom,
+    labels for the 5 s before a death, the death report, and the same train/score path.
+- The end-to-end platform test covers both endpoints and the replay risk.
+- Browser on the test servers, with Match07 (processed before the models, so the on-request path):
+  - Overview chart, swings, off-guard list and danger table render.
+  - An off-guard entry opens the replay 4 s before the death. Rings appear in a fight (spoky 42%).
+  - The win curve cursor and kill dots line up with the kill feed. Every API call returns 200.
+
+### 27.4 Issues and limits
+- **ISSUE (win, per map):** calibration is weaker on some maps: ECE 0.044 on Ancient, 0.052 on Anubis and
+  0.053 on Nuke, against 0.013 overall. Overpass has only 4,880 test rows, so its 0.17 means little.
+  Train and Vertigo are missing from the test builds. A per-map calibration check goes into the P4
+  evaluation harness.
+- **Kill swings:** the series has a point every 0.5 s. Two kills inside the same half second both get the
+  combined swing (seen in Match07 round 12). WPA in P4 (M8) will split it properly.
+- **Threat label:** a kill only, any cause. Damage-based and ambush-typed events (M2/M3 full versions) and
+  the lead-time metric come in P4.
+- The models are committed (win 0.7 MB, threat 3.7 MB) like the old ones. A model registry is part of
+  P4/P9.

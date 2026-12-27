@@ -123,6 +123,18 @@ def ingest_demo(job_id):
         analytics.run(store_id)
     except Exception as e:  # noqa: BLE001
         analytics_status = 'failed: %s' % e
+    winprob_status = 'skipped'
+    try:  # round win probability (tracecore.models.winprob), when a trained model is installed
+        from tracecore.models import winprob
+        model = winprob.load()
+        if model is not None:
+            series = winprob.match_series(winprob.load_tables(store_id), md.meta['map_name'], model)
+            series['model_version'] = winprob.model_id(model)
+            (out_dir / 'analytics').mkdir(exist_ok=True)
+            series.to_parquet(out_dir / 'analytics' / 'winprob.parquet', index=False)
+            winprob_status = 'ok'
+    except Exception as e:  # noqa: BLE001
+        winprob_status = 'failed: %s' % e
     _stage(job_id, 'upload')
     keys = upload_dir(storage, out_dir, match_prefix(store_id))
     if not settings.keep_local_store:
@@ -162,6 +174,6 @@ def ingest_demo(job_id):
                 t_equip_value=float(r.t_equip_value), ct_equip_value=float(r.ct_equip_value)))
         m.status = 'ready'
     return {'match_id': store_id, 'rounds': int(meta['n_rounds']), 'files': len(keys), 'visibility': visibility,
-            'analytics': analytics_status,
+            'analytics': analytics_status, 'winprob': winprob_status,
             'warnings': report['warnings'], 'seconds': round(time.time() - t0, 1)}
 

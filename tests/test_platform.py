@@ -127,6 +127,33 @@ def test_real_demo_ingest_end_to_end():
     # teams that can be scouted in this organisation
     teams = c.get('/api/v1/scouting/teams?source=org').json()['teams']
     assert {t['team'] for t in teams} >= {d['teams'][0], d['teams'][1]}
+    # round win probability: saved during processing when a model is installed, else 404
+    from tracecore.models import winprob
+    wp = c.get('/api/v1/matches/%s/winprob' % r['match_id'])
+    if winprob.load() is None:
+        assert wp.status_code == 404
+    else:
+        assert wp.status_code == 200, wp.text
+        w = wp.json()
+        assert sorted(map(int, w['rounds'])) == list(range(1, 18))
+        r1 = w['rounds']['1']
+        assert len(r1['t']) == len(r1['p']) > 20 and all(0 <= p <= 1 for p in r1['p'])
+        assert w['swings'] and len(w['top_swings']) <= 10 and w['model']['version'] == winprob.model_id(winprob.load())
+    # player threat: risk in the replay frames and the per-death report, when a model is installed
+    from tracecore.models import threat
+    th = c.get('/api/v1/matches/%s/threat' % r['match_id'])
+    if threat.load() is None:
+        assert th.status_code == 404 and rb['frames']['risk'] is None
+    else:
+        assert th.status_code == 200, th.text
+        tj = th.json()
+        assert len(tj['deaths']) > 100 and len(tj['players']) == 10
+        assert all(0 <= x['risk_before'] <= 1 for x in tj['deaths'])
+        risk = rb['frames']['risk']
+        assert len(risk) == len(rb['frames']['x'])
+        pairs = list(zip(risk, rb['frames']['alive']))
+        assert all(v is None for v, alive in pairs if not alive)
+        assert sum(v is not None for v, alive in pairs if alive) > 0.95 * sum(alive for _, alive in pairs)
 
 
 def test_web_app_pages_open_directly():

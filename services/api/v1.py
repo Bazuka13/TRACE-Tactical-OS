@@ -209,7 +209,7 @@ def match_heatmap(match_id: str, side: int | None = None, slot: int | None = Non
             'levels': {str(lv): spatial.to_grid(cells, bins, lv).astype(int).tolist() for lv in levels}}
 
 
-REPLAY_TABLES = ('frames', 'rounds', 'roster', 'kills', 'utility', 'grenades', 'bomb')
+REPLAY_TABLES = ('frames', 'rounds', 'roster', 'kills', 'utility', 'grenades', 'bomb', 'visibility')
 REPLAY_REQUIRED = {'frames', 'rounds', 'roster'}
 
 
@@ -228,6 +228,44 @@ def _replay_tables(match_id, store_prefix, parser_version):
     return tables
 
 
+@lru_cache(maxsize=16)
+def _winprob(match_id, store_prefix, parser_version, map_name, model_version):
+    """Win probability through the match: the series saved during processing (when it is from this
+    model version), else computed now from the store. Returns (series, kill swings)."""
+    from tracecore.models import winprob as W
+    m = Match(id=uuid.UUID(match_id), store_prefix=store_prefix)
+    tables = _replay_tables(match_id, store_prefix, parser_version)
+    series = None
+    try:
+        saved = _store_table(m, 'analytics/winprob.parquet')
+        if 'model_version' in saved and len(saved) and str(saved.model_version.iloc[0]) == model_version:
+            series = saved
+    except HTTPException:
+        pass
+    if series is None:
+        series = W.match_series(tables, map_name)
+    return series, W.kill_swings(series, tables.get('kills'))
+
+
+@router.get('/matches/{match_id}/winprob')
+def match_winprob(match_id: str, ctx: Ctx = Depends(org_ctx('view'))):
+    """P(T wins the round) through every round (about two points a second) and the kills that moved it most."""
+    from tracecore.models import winprob as W
+    model = W.load()
+    if model is None:
+        raise HTTPException(404, 'win probability model not trained on this server')
+    with session_scope() as s:
+        m = _ready_match(s, match_id, ctx)
+        key = (str(m.id), m.store_prefix, m.parser_version, m.map_name)
+    series, swings = _winprob(*key, W.model_id(model))
+    rounds = {}
+    for r, g in series.groupby('round_num'):
+        rounds[str(int(r))] = {'t': g.t.round(2).tolist(), 'p': g.p_t.round(4).tolist()}
+    top = swings.reindex(swings.swing.abs().sort_values(ascending=False).index).head(10) if len(swings) else swings
+    return {'model': {'name': 'winprob', 'version': W.model_id(model), 'test': model[2].get('test', {}).get(model[2].get('chosen', 'lightgbm + isotonic'))},
+            'rounds': rounds, 'swings': _records(swings), 'top_swings': _records(top)}
+
+
 @router.get('/matches/{match_id}/rounds/{round_num}/replay')
 def round_replay(match_id: str, round_num: int, ctx: Ctx = Depends(org_ctx('view'))):
     """One round for the 2D replay: radar positions and state of the 10 players every frame, plus kills,
@@ -237,10 +275,62 @@ def round_replay(match_id: str, round_num: int, ctx: Ctx = Depends(org_ctx('view
         m = _ready_match(s, match_id, ctx)
         key = (str(m.id), m.store_prefix, m.parser_version)
         map_name = m.map_name
+    tables = _replay_tables(*key)
     try:
-        return build(_replay_tables(*key), map_name, round_num)
+        out = build(tables, map_name, round_num)
     except KeyError:
         raise HTTPException(404, 'round not found')
+    out['frames']['risk'] = _round_risk(tables, map_name, round_num, out['ticks'])
+    return out
+
+
+def _round_risk(tables, map_name, round_num, ticks):
+    """Each player's death risk (next 5 s) in every replay frame, slot-major like the other frame arrays;
+    None for dead players, or for the whole round when no threat model or visibility is available."""
+    import numpy as np
+    from tracecore.models import threat
+    model = threat.load()
+    if model is None or 'visibility' not in tables:
+        return None
+    try:
+        rt, risk = threat.round_risk(tables, map_name, round_num, model)
+    except Exception:  # noqa: BLE001  (the replay must not fail because of the model)
+        return None
+    out = []
+    for tk in ticks:
+        i = int(np.searchsorted(rt, tk))
+        row = risk[i] if i < len(rt) and rt[i] == tk else [np.nan] * 10
+        out.extend(None if not np.isfinite(v) else round(float(v), 3) for v in row)
+    return out
+
+
+@lru_cache(maxsize=16)
+def _threat(match_id, store_prefix, parser_version, map_name, model_id):
+    from tracecore.models import threat
+    tables = _replay_tables(match_id, store_prefix, parser_version)
+    if 'visibility' not in tables:
+        raise HTTPException(404, 'no line-of-sight data for this match')
+    risk = threat.match_risk(tables, map_name)
+    deaths = threat.death_report(risk, tables.get('kills'))
+    return deaths, threat.player_summary(risk, deaths)
+
+
+@router.get('/matches/{match_id}/threat')
+def match_threat(match_id: str, ctx: Ctx = Depends(org_ctx('view'))):
+    """Death risk (the threat model, next 5 s): every death with the risk one second before it, and per
+    player the average risk while alive and the deaths the model did not see coming."""
+    from tracecore.models import threat
+    model = threat.load()
+    if model is None:
+        raise HTTPException(404, 'threat model not trained on this server')
+    with session_scope() as s:
+        m = _ready_match(s, match_id, ctx)
+        key = (str(m.id), m.store_prefix, m.parser_version, m.map_name)
+    deaths, players = _threat(*key, threat.model_id(model))
+    meta = model[2]
+    return {'model': {'name': 'threat', 'version': threat.model_id(model), 'label': meta.get('label'),
+                      'test': meta.get('test', {}).get(meta.get('chosen', 'lightgbm'))},
+            'surprise_below': threat.SURPRISE, 'deaths': _records(deaths), 'players': _records(players)}
 
 
 MAP_NAME = re.compile(r'^[a-z0-9_]{2,40}$')

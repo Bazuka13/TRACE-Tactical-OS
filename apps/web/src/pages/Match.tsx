@@ -7,6 +7,8 @@ import { Empty, ErrorBox, Loading, REASON, Stat, StatusBadge, fmt, mapLabel, sid
 import { RoundStrip } from '../components/RoundStrip';
 import { HeatmapView } from '../components/Heatmap';
 import { ReplayView } from '../replay/Replay';
+import { MatchWinChart, useWinProb } from '../components/WinProbChart';
+import { ThreatPanel } from '../components/ThreatPanel';
 
 const TABS = [
   { id: 'overview', label: 'Overview' },
@@ -36,7 +38,7 @@ export function MatchPage() {
   });
 
   const round = Number(params.get('round')) || 1;
-  const openRound = (r: number) => nav(`/match/${id}/replay?round=${r}`);
+  const openRound = (r: number, at?: number) => nav(`/match/${id}/replay?round=${r}${at ? `&t=${Math.max(0, Math.floor(at))}` : ''}`);
 
   if (match.isLoading) return <Loading what="match" />;
   if (match.error instanceof ApiError && match.error.status === 404)
@@ -108,6 +110,7 @@ export function MatchPage() {
               rounds={m.round_results}
               teams={m.teams}
               round={round}
+              startAt={Number(params.get('t')) || 0}
               onRound={(r) => setParams({ round: String(r) }, { replace: true })}
             />
           ) : current === 'heatmap' ? (
@@ -120,7 +123,7 @@ export function MatchPage() {
             ) : current === 'rounds' ? (
               <RoundsTable stats={stats.data} teams={m.teams} names={nameOf(stats.data.players)} onOpen={openRound} />
             ) : (
-              <Overview stats={stats.data} teams={m.teams} onRound={openRound} />
+              <Overview matchId={id} stats={stats.data} teams={m.teams} onRound={openRound} />
             )
           ) : null}
         </>
@@ -136,15 +139,82 @@ function nameOf(players: PlayerStats[]) {
 }
 
 // ---- overview -----------------------------------------------------------------------------------
-function Overview({ stats, teams, onRound }: { stats: MatchStats; teams: (string | null)[]; onRound: (r: number) => void }) {
+function Overview({
+  matchId,
+  stats,
+  teams,
+  onRound,
+}: {
+  matchId: string;
+  stats: MatchStats;
+  teams: (string | null)[];
+  onRound: (r: number, at?: number) => void;
+}) {
   const byTeam = [0, 1].map((t) => stats.teams_stats.find((x) => x.team_id === t));
   const top = [...stats.players].sort((a, b) => b.adr - a.adr).slice(0, 3);
+  const wp = useWinProb(matchId);
+  const roundOf = new Map(stats.rounds.map((r) => [r.round_num, r]));
+  const names = nameOf(stats.players);
   return (
     <>
       <div className="card">
         <h3>Rounds</h3>
-        <RoundStrip rounds={stats.rounds} teams={teams} onSelect={onRound} />
+        <RoundStrip rounds={stats.rounds} teams={teams} onSelect={(r) => onRound(r)} />
       </div>
+      {wp.data ? (
+        <div className="grid two">
+          <div className="card">
+            <h3>
+              {teams[0] ?? 'Team A'} win chance, round by round
+            </h3>
+            <MatchWinChart
+              wp={wp.data}
+              tTeamOf={(r) => roundOf.get(r)?.t_team_id ?? 0}
+              winnerOf={(r) => roundOf.get(r)?.winner_team_id ?? -1}
+              onRound={(r) => onRound(r)}
+            />
+            <p className="faint" style={{ margin: '6px 0 0' }}>
+              Each column is a round: green when {teams[0] ?? 'Team A'} won it. Model {wp.data.model.version}
+              {wp.data.model.test ? `, test log-loss ${wp.data.model.test.log_loss}` : ''}.
+            </p>
+          </div>
+          <div className="card">
+            <h3>Biggest swings</h3>
+            <div className="swings">
+              {wp.data.top_swings.slice(0, 8).map((s, i) => {
+                const rr = roundOf.get(s.round_num);
+                const tSide = rr ? (s.attacker_slot != null && stats.players.find((p) => p.slot === s.attacker_slot)?.team_id === rr.t_team_id) : false;
+                return (
+                  <div key={i} className="s" onClick={() => onRound(s.round_num, s.t - 3)} title="Open the replay here">
+                    <span className="faint">R{s.round_num}</span>
+                    <span>
+                      <span className={tSide ? 't' : 'ct'}>{names(s.attacker_slot)}</span> <span className="faint">killed</span> {names(s.victim_slot)}
+                    </span>
+                    <span className="faint num">
+                      T {Math.round(s.p_before * 100)}% → {Math.round(s.p_after * 100)}%
+                    </span>
+                    <span className={`num ${s.swing > 0 ? 't' : 'ct'}`}>
+                      {s.swing > 0 ? '+' : ''}
+                      {Math.round(s.swing * 100)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : null}
+      <ThreatPanel
+        matchId={matchId}
+        name={(s) => names(s)}
+        sideClassOf={(slot, rn) => {
+          const rr = roundOf.get(rn);
+          const team = stats.players.find((p) => p.slot === slot)?.team_id;
+          if (!rr || team == null) return '';
+          return team === rr.t_team_id ? 't' : 'ct';
+        }}
+        onOpen={(rn, at) => onRound(rn, at)}
+      />
       <div className="grid two">
         {byTeam.map((t, i) => (t ? <TeamCard key={i} t={t} name={teams[i] ?? `Team ${i + 1}`} /> : null))}
       </div>
