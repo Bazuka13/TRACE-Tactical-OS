@@ -1,11 +1,16 @@
 # tracecore/models/threat.py
-"""Player threat (M2 baseline): P(this player dies within the next 5 seconds), for every living player
-in every frame.
+"""Player threat (M2, M3): for every living player in every frame, the chance of
+- dying within the next 5 s (the main head, shown as danger rings and used for "not seen coming"),
+- dying within 2 s, losing 25+ health within 2 s, and
+- dying within 5 s to an attacker the player did not have in view in the last second (an ambush, M3).
 
-Replaces the old "ambush" model that was trained on 18 Mirage demos with 2D walls. Features come from
-the v2 store and the 3D visibility masks: who has a clear line to whom, who has whom in their view
-cone, who the game says spots whom, distances in 3D, health, armour, weapons, team state, time and
-the bomb. Same time-based split by game build as the win model (tracecore.models.winprob).
+Features come from the v2 store and the 3D visibility masks: who has a clear line to whom, who has whom in
+their view cone, who the game says spots whom, distances in 3D, health, armour, weapons, team state, time
+and the bomb. v3 adds aim angles (how close an enemy's crosshair is to the player, and the player's to the
+enemy) and the last seconds (enemy sight in the last second, time since an enemy last had a line, closing
+speed, recent team deaths, health lost in 5 s). Same time-based split by game build as the win model
+(tracecore.models.winprob). The production model is the one models/registry.json names (threat_v2 until
+a candidate passes the promotion gate in tracecore.models.evaluate).
 """
 import json
 import time
@@ -17,10 +22,13 @@ import pandas as pd
 from tracecore.config import MODELS
 from tracecore.models import winprob as WP
 
-VERSION = '2.0.0'
-MODEL_DIR = MODELS / 'threat_v2'
+VERSION = '3.0.0'
+MODEL_DIR = MODELS / 'threat_v3'   # where training writes
+V2_DIR = MODELS / 'threat_v2'      # production until the registry names another
 HORIZON_S = 5.0
 LABEL = 'player dies within 5 s'
+HEADS = {'y': 'dies within 5 s', 'y2': 'dies within 2 s', 'dmg2': 'loses 25+ health within 2 s (or dies)',
+         'amb': 'dies within 5 s to an attacker not in view in the last second'}
 TICK_RATE = 64
 
 SNIPERS = {'AWP', 'SSG 08', 'SCAR-20', 'G3SG1'}
@@ -47,7 +55,13 @@ FEATURES = [
     'mate_los', 'nearest_enemy', 'nearest_mate', 'enemies_1000', 'mates_800',
     'clock_s', 'time_left', 'planted', 'bomb_dist', 'map_code',
 ]
+FEATURES_V2 = list(FEATURES)
+FEATURES = FEATURES_V2 + [
+    'enemy_aim_err', 'enemy_aim_10', 'my_aim_err', 'enemy_sniper_los', 'enemy_los_1s', 'since_enemy_los',
+    'closing_speed', 'mates_died_5s', 'enemies_died_5s', 'hp_lost_5s',
+]
 CATEGORICAL = ['weapon_active', 'map_code']
+AIM_CLOSE = 10.0   # degrees: an enemy's crosshair this close to the player counts as aiming at them
 
 
 def _bits(a):
@@ -71,7 +85,7 @@ def _wide(frames, visibility):
                              ('has_helmet', bool, False), ('has_defuser', bool, False), ('equip_value', float, 0),
                              ('x', float, 0), ('y', float, 0), ('z', float, 0), ('is_scoped', bool, False),
                              ('is_ducking', bool, False), ('is_walking', bool, False), ('is_defusing', bool, False),
-                             ('flash_duration', float, 0)):
+                             ('flash_duration', float, 0), ('yaw', float, 0), ('pitch', float, 0)):
         W[col] = a(col, dtype, fill)
     W['weapon_active'] = f.weapon.map(ACTIVE_CLASS).fillna(0).to_numpy(int).reshape(n, 10)
     # best gun carried; the store keeps the inventory as 'Knife|Glock-18|C4 Explosive'
@@ -90,13 +104,70 @@ def _wide(frames, visibility):
     return W
 
 
-def player_features(tables, map_name, every=1):
-    """One row per living player per frame (one frame in `every`): round_num, tick, slot, FEATURES."""
+def _round_bounds(rnd):
+    """Index of the first and last frame of each frame's round (frames sorted by tick)."""
+    n = len(rnd)
+    new = np.r_[True, rnd[1:] != rnd[:-1]]
+    start = np.maximum.accumulate(np.where(new, np.arange(n), 0))
+    end_new = np.r_[rnd[1:] != rnd[:-1], True]
+    end = np.minimum.accumulate(np.where(end_new, np.arange(n), n - 1)[::-1])[::-1]
+    return start, end
+
+
+def _aim(W, pos):
+    """[f, i, j]: degrees between player i's view direction and the line from i's eyes to j's chest."""
+    from tracecore.geometry import visibility as VIS
+    eyes, chest = pos.copy(), pos.copy()
+    eyes[..., 2] += VIS.eye_heights(W['is_ducking'])
+    chest[..., 2] += VIS.CHEST
+    v = VIS.view_dirs(W['yaw'], W['pitch'])
+    d = chest[:, None, :, :] - eyes[:, :, None, :]
+    cos = (d * v[:, :, None, :]).sum(-1) / (np.linalg.norm(d, axis=-1) + 1e-9)
+    return np.degrees(np.arccos(np.clip(cos, -1, 1))).astype(np.float32)
+
+
+def _labels(W, kills, alive, start, end):
+    """(F, 10) labels from exact event times: y (dies within 5 s), y2, dmg2, amb (see HEADS)."""
+    n = len(W['tick'])
+    tick, rnd = W['tick'], W['round_num']
+    death_tick = np.full((n, 10), np.nan)
+    ambush = np.zeros((n, 10), bool)
+    if kills is not None and len(kills):
+        k = kills.dropna(subset=['victim_slot']).sort_values('tick')
+        k = k.assign(slot=k.victim_slot.astype(int)).groupby(['round_num', 'slot'], as_index=False).first()
+        sees = W['sees']
+        for x in k.itertuples():
+            rows = np.flatnonzero(rnd == x.round_num)
+            if not len(rows):
+                continue
+            death_tick[rows, x.slot] = x.tick
+            a = getattr(x, 'attacker_slot', None)
+            if a is None or pd.isna(a) or int(a) == x.slot or not 0 <= int(a) < 10:
+                continue  # the world, the bomb or a fall: not an ambush
+            last = rows[(tick[rows] >= x.tick - TICK_RATE) & (tick[rows] <= x.tick)]
+            ambush[rows, x.slot] = len(last) > 0 and not ((sees[last, x.slot] >> int(a)) & 1).any()
+    dt = (death_tick - tick[:, None]) / TICK_RATE
+    y = (dt > 0) & (dt <= HORIZON_S)
+    y2 = (dt > 0) & (dt <= 2.0)
+    # lowest health in the next 2 s of the same round (frames are 6 ticks apart; dead players have 0)
+    H = np.where(alive, W['health'], 0.0)
+    low = H.copy()
+    for k in range(1, 2 * TICK_RATE // 6 + 1):
+        j = np.minimum(np.arange(n) + k, end)
+        ok = (tick[j] - tick) <= 2 * TICK_RATE
+        low = np.where(ok[:, None], np.minimum(low, H[j]), low)
+    dmg2 = ((H - low) >= 25) | y2
+    return {'y': y, 'y2': y2, 'dmg2': dmg2, 'amb': y & ambush}
+
+
+def player_features(tables, map_name, every=1, labels=False):
+    """One row per living player per frame (one frame in `every`): round_num, tick, slot, FEATURES, and the
+    HEADS labels when `labels` (from exact event times on every frame, before thinning)."""
     frames = tables['frames']
     W = _wide(frames, tables.get('visibility'))
     n = len(W['tick'])
     if not n:
-        return pd.DataFrame(columns=['round_num', 'tick', 'slot'] + FEATURES)
+        return pd.DataFrame(columns=['round_num', 'tick', 'slot'] + FEATURES + (list(HEADS) if labels else []))
     alive, side = W['is_alive'], W['side']
     pos = np.stack([W['x'], W['y'], W['z']], -1)
     D = np.linalg.norm(pos[:, :, None] - pos[:, None, :], axis=-1)
@@ -143,6 +214,31 @@ def player_features(tables, map_name, every=1):
     def inf_min(m):
         return np.where(m, D, np.inf).min(-1)
 
+    # v3: aim angles and the last seconds (frames are 6 ticks apart: about 11 a second)
+    start, end = _round_bounds(rnd)
+    back = lambda k: np.maximum(np.arange(n) - k, start)  # noqa: E731  (k frames back, not before the round)
+    ang = _aim(W, pos)
+    seen_line = los_any & E
+    enemy_aim = np.where(seen_line, ang.transpose(0, 2, 1), np.inf)  # [f, i, j]: j's aim off i
+    my_aim = np.where(seen_line, ang, np.inf)
+    e_los = seen_line.sum(-1)
+    e_los_1s = e_los.copy()
+    for k in range(1, 11):
+        e_los_1s = np.maximum(e_los_1s, e_los[back(k)])
+    last = np.maximum.accumulate(np.where(e_los > 0, np.arange(n)[:, None], -1), axis=0)
+    seen_this_round = last >= start[:, None]
+    since = np.where(seen_this_round, (W['tick'][:, None] - W['tick'][np.maximum(last, 0)]) / TICK_RATE,
+                     W['clock'][:, None]).clip(0, 60)
+    near = inf_min(E)
+    near_1s = near[back(11)]
+    with np.errstate(invalid='ignore'):
+        closing = np.where(np.isfinite(near) & np.isfinite(near_1s), near - near_1s, np.nan)
+    my_alive = np.where(is_t, t_alive[:, None], ct_alive[:, None])
+    their_alive = np.where(is_t, ct_alive[:, None], t_alive[:, None])
+    b5 = back(53)
+    sniper = (W['weapon_active'] == 4)[:, None, :]
+    fin = lambda a: np.where(np.isfinite(a), a, np.nan)  # noqa: E731
+
     feats = {
         'side': side, 'hp': W['health'], 'has_armor': (W['armor'] > 0).astype(int), 'helmet': W['has_helmet'].astype(int),
         'kit': W['has_defuser'].astype(int), 'equip': W['equip_value'], 'weapon_active': W['weapon_active'],
@@ -161,6 +257,11 @@ def player_features(tables, map_name, every=1):
         'clock_s': np.repeat(W['clock'][:, None], 10, 1), 'time_left': np.repeat(team.time_left.to_numpy()[:, None], 10, 1),
         'planted': np.repeat(planted[:, None].astype(int), 10, 1), 'bomb_dist': bomb_d,
         'map_code': np.full((n, 10), WP.MAPS.index(map_name) if map_name in WP.MAPS else -1),
+        'enemy_aim_err': fin(enemy_aim.min(-1)), 'enemy_aim_10': (enemy_aim < AIM_CLOSE).sum(-1),
+        'my_aim_err': fin(my_aim.min(-1)), 'enemy_sniper_los': (seen_line & sniper).sum(-1),
+        'enemy_los_1s': e_los_1s, 'since_enemy_los': since, 'closing_speed': closing,
+        'mates_died_5s': (my_alive[b5] - my_alive).clip(0, None), 'enemies_died_5s': (their_alive[b5] - their_alive).clip(0, None),
+        'hp_lost_5s': (W['health'][b5] - W['health']).clip(0, 100),
     }
     keep = np.zeros(n, bool)
     keep[np.flatnonzero(pd.Series(rnd).groupby(rnd).cumcount().to_numpy() % every == 0)] = True
@@ -170,6 +271,9 @@ def player_features(tables, map_name, every=1):
     for k in FEATURES:
         v = np.asarray(feats[k], dtype=float)[fi, si]
         out[k] = np.where(np.isfinite(v), v, np.nan).astype(np.float32)
+    if labels:
+        for k, v in _labels(W, tables.get('kills'), alive, start, end).items():
+            out[k] = v[fi, si].astype(np.int8)
     return out
 
 
@@ -204,11 +308,12 @@ def load_tables(match_id):
 
 
 def build_dataset(index, every=10, log=print):
+    """Rows at one frame in `every` (about one a second) with every HEADS label."""
     parts, t0 = [], time.time()
     for i, r in enumerate(index.itertuples(), 1):
         try:
             tb = load_tables(r.match_id)
-            f = add_labels(player_features(tb, r.map_name, every), tb.get('kills'))
+            f = player_features(tb, r.map_name, every, labels=True)
         except Exception as e:  # noqa: BLE001
             log('  skip %s: %s' % (r.match_id[:60], e))
             continue
@@ -236,38 +341,57 @@ PARAMS = dict(objective='binary', metric='binary_logloss', num_leaves=63, learni
               lambda_l2=1.0, seed=42, verbose=-1)
 
 
-def baseline(train):
+def baseline(train, label='y'):
     """Logistic regression on health, enemies alive, enemies with a line to the player and distance."""
     from sklearn.linear_model import LogisticRegression
     cols = ['hp', 'enemies_alive', 'mates_alive', 'enemy_los', 'enemy_seeing_me', 'nearest_enemy', 'planted']
     fill = lambda d: d[cols].fillna({'nearest_enemy': 5000})  # noqa: E731
-    lr = LogisticRegression(max_iter=1000).fit(fill(train), train.y)
+    lr = LogisticRegression(max_iter=1000).fit(fill(train), train[label])
     return lambda d: lr.predict_proba(fill(d))[:, 1]
 
 
-def fit(train, val, params=PARAMS):
+def fit(train, val, params=PARAMS, label='y', features=None):
     import lightgbm as lgb
-    dtr = lgb.Dataset(train[FEATURES], train.y, categorical_feature=CATEGORICAL, free_raw_data=False)
-    dva = lgb.Dataset(val[FEATURES], val.y, reference=dtr)
+    features = features or FEATURES
+    dtr = lgb.Dataset(train[features], train[label], categorical_feature=CATEGORICAL, free_raw_data=False)
+    dva = lgb.Dataset(val[features], val[label], reference=dtr)
     return lgb.train(params, dtr, 3000, valid_sets=[dva], callbacks=[lgb.early_stopping(100, verbose=False)])
 
 
-def save(booster, cal, meta, out=MODEL_DIR):
+def save(booster, cal, meta, out=MODEL_DIR, heads=None):
+    """The main head as model.txt (+ calibrator), other heads as head_<name>.txt."""
     import joblib
     out.mkdir(parents=True, exist_ok=True)
     booster.save_model(str(out / 'model.txt'))
     joblib.dump(cal, out / 'calibrator.joblib')
+    for name, b in (heads or {}).items():
+        b.save_model(str(out / ('head_%s.txt' % name)))
     (out / 'meta.json').write_text(json.dumps(meta, indent=2), encoding='utf-8')
 
 
-@lru_cache(maxsize=1)
-def load(path=MODEL_DIR):
+def production_dir():
+    from tracecore.models import evaluate
+    return evaluate.production_dir('threat', V2_DIR)
+
+
+@lru_cache(maxsize=4)
+def load(path=None):
+    """(booster, calibrator, meta) of the main head: the production model unless `path` is given."""
     import joblib
     import lightgbm as lgb
+    path = path or production_dir()
     if not (path / 'model.txt').exists():
         return None
     meta = json.loads((path / 'meta.json').read_text(encoding='utf-8'))
     return lgb.Booster(model_file=str(path / 'model.txt')), joblib.load(path / 'calibrator.joblib'), meta
+
+
+@lru_cache(maxsize=4)
+def load_heads(path=None):
+    """{head: booster} of the other heads (empty for v2)."""
+    import lightgbm as lgb
+    path = path or production_dir()
+    return {f.stem[5:]: lgb.Booster(model_file=str(f)) for f in sorted(path.glob('head_*.txt'))}
 
 
 def model_id(model):
@@ -280,8 +404,13 @@ def predict(rows, model=None):
     if model is None:
         raise FileNotFoundError('threat model not trained (python -m tracecore.models threat train)')
     booster, cal, _ = model
-    raw = booster.predict(rows[FEATURES])
+    raw = booster.predict(rows[booster.feature_name()])  # v2 and v3 models read their own columns
     return cal.transform(raw) if cal is not None else raw
+
+
+def predict_heads(rows, path=None):
+    """{head: probability} for the other heads of the model at `path` (production by default)."""
+    return {h: b.predict(rows[b.feature_name()]) for h, b in load_heads(path).items()}
 
 
 def round_risk(tables, map_name, round_num, model=None):

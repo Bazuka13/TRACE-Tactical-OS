@@ -29,7 +29,7 @@ infra/                Dockerfile, docker-compose (full stack + backing services)
 notebooks/            Kaggle notebook that parses the pro corpus
 tests/                pytest suite
 data/                 learned callout indexes are tracked; demos, match stores and map assets are local
-models/               trained models (winprob_v2, threat_v2)
+models/               trained models (winprob_v2, threat_v3, threat_v2) and registry.json (which is in production)
 docs/                 plan and logbook
 ```
 
@@ -95,7 +95,8 @@ python -m tracecore.geometry evaluate     # line of sight vs the game's own spot
 
 ```bash
 python -m tracecore.models winprob train   # round win probability -> models/winprob_v2/
-python -m tracecore.models threat train    # player death risk (next 5 s) -> models/threat_v2/
+python -m tracecore.models threat train    # player threat, four heads -> models/threat_v3/, then the promotion gate
+python -m tracecore.models threat dense    # every frame of the test matches: alerts, lead time, false alerts (v2 vs v3)
 python -m tracecore.models threat report   # the saved evaluation (test metrics, by map and round phase)
 ```
 
@@ -107,7 +108,8 @@ validation maps it was not fitted on; for both models it did not, so the raw Lig
 | Model | Predicts | Test result (newest builds) | Baseline on the same test |
 |---|---|---|---|
 | `winprob` | P(T wins the round), every frame | log-loss 0.455, Brier 0.154, ECE 0.013, AUC 0.855 | players-alive table: log-loss 0.519, AUC 0.784 |
-| `threat` | P(player dies in the next 5 s), every living player every frame | log-loss 0.124, ECE 0.001, PR-AUC 0.370; top 5% alerts right 37.5% of the time | logistic: PR-AUC 0.197, 23.6%; base rate 4.6% |
+| `threat` v3 | P(player dies in the next 5 s), every living player every frame | log-loss 0.122, ECE 0.001, PR-AUC 0.385; top 5% alerts right 38.6% of the time | threat v2: PR-AUC 0.370, 37.5%; logistic: 0.197; base rate 4.4% |
+| `threat` v3 heads | dies within 2 s; loses 25+ health within 2 s; dies within 5 s to an attacker not in view in the last second (ambush) | PR-AUC 0.360, 0.395, 0.217 | v2's risk re-fitted to each label: 0.321, 0.341, 0.127 |
 
 - **Win probability** (`tracecore.models.winprob`): players alive, health, armour and helmets,
   equipment value, defuse kits, time left (round clock or bomb timer), bomb site and the distance of
@@ -117,8 +119,24 @@ validation maps it was not fitted on; for both models it did not, so the raw Lig
 - **Threat** (`tracecore.models.threat`): the player's health, armour, weapons, movement and recent
   damage, both teams' state, time and bomb, plus 3D sight lines (enemies with a clear line, enemies
   with the player in view, enemies the player cannot see but who see them, the game's spotting) and
-  3D distances. The replay draws it as red rings; the match page lists deaths with low risk one second
-  before (caught off guard).
+  3D distances. v3 adds aim angles (how close the nearest enemy's crosshair is to the player) and the
+  last seconds (enemy sight in the last second, time since an enemy last had a line, closing speed,
+  recent team deaths). The replay draws it as red rings; the match page lists deaths with low risk one
+  second before (caught off guard).
+- **On every frame** of the 102 test matches (16.9 million player-frames), with alerts at the risk that 5%
+  of validation player-frames reach: v3 warns before 80.8% of deaths (v2 80.6%), a median 1.9 s ahead,
+  with 17.0 false alerts per round against v2's 19.8.
+
+### Evaluation harness and registry
+
+`tracecore.models.evaluate` holds the metrics (log-loss, Brier, ECE, reliability, PR-AUC, alerts with
+lead time and false alerts per round), the slices by map and round phase, and the promotion gate: a
+candidate replaces the production model only if it beats it on the test builds in its main metric and
+does not raise ECE by more than 0.005. `models/registry.json` records every decision and names the
+production folder, which the API loads. Calibration targets: ECE under 0.03 overall; on each map, no worse
+than what a perfectly calibrated model gets in 90% of simulated seasons with the same rounds (every frame
+of a round shares one outcome, so a map with 200 rounds has an ECE near 0.05 even for a perfect model).
+The win model meets both (`models/winprob_v2/meta.json`, `calibration_check`).
 
 ## Match summary
 

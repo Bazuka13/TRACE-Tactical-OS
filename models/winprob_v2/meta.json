@@ -224,5 +224,62 @@
     "ct_alive": 0.002,
     "clock_s": 0.0013,
     "site_b": 0.001
+  },
+  "calibration_check": {
+    "overall_ece": 0.0131,
+    "overall_ok": true,
+    "maps": {
+      "de_ancient": {
+        "ece": 0.0435,
+        "null_median": 0.0445,
+        "null_p90": 0.0575,
+        "rounds": 220,
+        "ok": true
+      },
+      "de_anubis": {
+        "ece": 0.0524,
+        "null_median": 0.0533,
+        "null_p90": 0.0651,
+        "rounds": 238,
+        "ok": true
+      },
+      "de_cache": {
+        "ece": 0.0255,
+        "null_median": 0.0344,
+        "null_p90": 0.0429,
+        "rounds": 276,
+        "ok": true
+      },
+      "de_dust2": {
+        "ece": 0.0269,
+        "null_median": 0.0286,
+        "null_p90": 0.0371,
+        "rounds": 374,
+        "ok": true
+      },
+      "de_inferno": {
+        "ece": 0.0226,
+        "null_median": 0.029,
+        "null_p90": 0.0386,
+        "rounds": 280,
+        "ok": true
+      },
+      "de_mirage": {
+        "ece": 0.0253,
+        "null_median": 0.0249,
+        "null_p90": 0.0316,
+        "rounds": 552,
+        "ok": true
+      },
+      "de_nuke": {
+        "ece": 0.0533,
+        "null_median": 0.0548,
+        "null_p90": 0.0685,
+        "rounds": 191,
+        "ok": true
+      }
+    },
+    "maps_over_noise_floor": [],
+    "ok": true
   }
 }

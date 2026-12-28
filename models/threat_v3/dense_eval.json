@@ -1,0 +1,76 @@
+{
+  "split": "test",
+  "matches": 102,
+  "player_frames": 16887979,
+  "base_rate": 0.0444,
+  "thresholds": {
+    "v2": 0.2152,
+    "v3": 0.2234
+  },
+  "models": {
+    "v2": {
+      "id": "2.0.0-20261226T112233Z",
+      "pr_auc": 0.3682,
+      "ece": 0.0009,
+      "alerts": {
+        "budget_5pct": {
+          "threshold": 0.2152,
+          "matches": 102,
+          "rounds": 2153,
+          "deaths": 14126,
+          "deaths_caught": 0.806,
+          "lead_s_median": 1.97,
+          "lead_s_p25": 0.69,
+          "alerts_per_round": 27.889,
+          "false_alerts_per_round": 19.761,
+          "alert_precision": 0.2914
+        },
+        "ring_15": {
+          "threshold": 0.15,
+          "matches": 102,
+          "rounds": 2153,
+          "deaths": 14126,
+          "deaths_caught": 0.7246,
+          "lead_s_median": 2.44,
+          "lead_s_p25": 0.92,
+          "alerts_per_round": 34.913,
+          "false_alerts_per_round": 27.525,
+          "alert_precision": 0.2116
+        }
+      },
+      "not_seen_coming_pct": 11.3
+    },
+    "v3": {
+      "id": "3.0.0-20261228T182849Z",
+      "pr_auc": 0.3836,
+      "ece": 0.001,
+      "alerts": {
+        "budget_5pct": {
+          "threshold": 0.2234,
+          "matches": 102,
+          "rounds": 2153,
+          "deaths": 14126,
+          "deaths_caught": 0.8076,
+          "lead_s_median": 1.89,
+          "lead_s_p25": 0.62,
+          "alerts_per_round": 24.25,
+          "false_alerts_per_round": 16.989,
+          "alert_precision": 0.2994
+        },
+        "ring_15": {
+          "threshold": 0.15,
+          "matches": 102,
+          "rounds": 2153,
+          "deaths": 14126,
+          "deaths_caught": 0.7147,
+          "lead_s_median": 2.39,
+          "lead_s_p25": 0.89,
+          "alerts_per_round": 31.002,
+          "false_alerts_per_round": 24.52,
+          "alert_precision": 0.2091
+        }
+      },
+      "not_seen_coming_pct": 10.9
+    }
+  }
+}

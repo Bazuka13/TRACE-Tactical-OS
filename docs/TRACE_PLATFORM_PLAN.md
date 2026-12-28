@@ -237,7 +237,8 @@ evaluation. **A deep model ships only if it beats its baseline on the held-out t
 
 ## 6. Evaluation (replaces the "proof" scripts)
 
-A single harness in `ml/eval/`, run in CI on every model change:
+A single harness, `tracecore.models.evaluate` (built in P4a; it sits next to the models rather than in
+`ml/eval/`), run on every model change:
 - **Splits:** match-disjoint train/val, plus a **time-based test** on the newest
   events; the test set is reported, never tuned on.
 - **Probabilities (M1–M4):** log-loss, Brier, ECE, reliability plots, metrics by
@@ -252,8 +253,12 @@ A single harness in `ml/eval/`, run in CI on every model change:
 - **System:** end-to-end live latency (GSI in → overlay update; target p95 < 250 ms),
   worker throughput (demo → analysis; target < 3 min per match), WebSocket fan-out load.
 - **Insights:** a small human-rated set (analyst checks that top findings are correct and useful).
-- **Promotion gate:** a model moves to "production" in the MLflow registry only if
-  it beats the current production model on test metrics and doesn't regress calibration.
+- **Promotion gate:** a model moves to "production" only if it beats the current production model on
+  its main test metric and does not raise ECE by more than 0.005. Until MLflow arrives (P9) the registry
+  is `models/registry.json`, which records every decision and which folder is in production.
+- **Calibration targets:** ECE under 0.03 overall; on each map, no worse than the 90th percentile of what
+  a perfectly calibrated model gets with the same rounds (a simulated noise floor, since every frame of a
+  round shares one outcome).
 
 ---
 
