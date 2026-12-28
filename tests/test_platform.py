@@ -77,7 +77,7 @@ SMALL_DEMO = DEMOS / 'Match14_last-bullet-vs-fengda-m2-mirage.dem'
 
 
 @pytest.mark.skipif(not SMALL_DEMO.exists(), reason='demo file not available locally')
-def test_real_demo_ingest_end_to_end():
+def test_real_demo_ingest_end_to_end(monkeypatch):
     from traceplatform.ingest import register_demo
     from traceplatform.jobs import enqueue
     from traceplatform.storage import get_storage
@@ -146,6 +146,46 @@ def test_real_demo_ingest_end_to_end():
     assert sj['summary']['source'] == 'template' and '13-4' in sj['summary']['headline']
     assert 1 <= len(sj['summary']['points']) <= 6 and sj['findings'][0]['id'] == 'result'
     assert all(set(f['rounds']) <= set(range(1, 18)) for f in sj['findings'])
+    # the AI report: off without a provider; with one (a scripted model here) the agent reads the match through
+    # its tools, the numbers are checked, and the report is saved with the match so it is written once
+    import json
+    from tracecore.insights import llm
+    for k in ('TRACE_LLM_PROVIDER', 'TRACE_LLM_API_KEY', 'GROQ_API_KEY'):
+        monkeypatch.delenv(k, raising=False)
+    url = '/api/v1/matches/%s/report' % r['match_id']
+    assert c.get(url).json() == {'available': False, 'provider': None, 'model': None, 'report': None}
+    analyst = _signed_in_client(org_id, role='analyst')
+    assert analyst.post(url).status_code == 409
+    assert c.post(url).status_code == 403  # a player cannot spend the provider's quota
+
+    class Scripted:
+        provider, model, calls = 'fake', 'scripted', 0  # calls: requests over all runs
+
+        def __init__(self):
+            self.n = 0
+
+        def chat(self, messages, tools=None, tool_choice='auto', **kw):
+            Scripted.calls += 1
+            self.n += 1
+            if tool_choice == 'auto' and self.n == 1:
+                call = {'id': 'c1', 'type': 'function', 'function': {'name': 'team_stats', 'arguments': json.dumps({'team': d['teams'][0]})}}
+                return {'content': None, 'tool_calls': [call], 'usage': {}}
+            ts = json.loads(messages[-1]['content'])
+            text = '## What decided the match\n%s won %d rounds [R1] [R2].\n' % (ts['team'], ts['rounds_won'])
+            return {'content': text + 'They traded well and kept their structure in the late rounds. ' * 9, 'tool_calls': [], 'usage': {}}
+    monkeypatch.setenv('TRACE_LLM_PROVIDER', 'groq')
+    monkeypatch.setenv('GROQ_API_KEY', 'test-key-not-real')
+    monkeypatch.setattr(llm, 'client', lambda: Scripted())
+    w = analyst.post(url)
+    assert w.status_code == 200, w.text
+    rep = w.json()['report']
+    assert rep['source'] == 'llm' and rep['rounds_cited'] == [1, 2] and rep['requests'] == 2
+    assert w.json()['available'] and w.json()['provider'] == 'groq'
+    assert any(k.endswith('analytics/ai_report.json') for k in get_storage().list(m.store_prefix))
+    assert c.get(url).json()['report']['text'] == rep['text']  # everyone in the org can read it
+    assert analyst.post(url).json()['report']['created_at'] == rep['created_at'] and Scripted.calls == 2  # saved: no new requests
+    assert analyst.post(url + '?refresh=true').status_code == 200 and Scripted.calls == 4
+
     # player threat: risk in the replay frames and the per-death report, when a model is installed
     from tracecore.models import threat
     th = c.get('/api/v1/matches/%s/threat' % r['match_id'])

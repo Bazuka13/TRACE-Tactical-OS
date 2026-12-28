@@ -205,3 +205,9 @@ tr.team-head td { background: var(--bg-sunken); color: var(--text-dim); font-siz
 button.link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; font-size: 12px; }
 button.link.faint { color: var(--text-faint); }
 button.link:hover { text-decoration: underline; }
+.report .report-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.report .report-head h3 { margin: 0; }
+.report h4 { margin: 16px 0 6px; font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-dim); }
+.report p, .report li { line-height: 1.55; max-width: 72ch; }
+.report ul { margin: 4px 0; padding-left: 18px; }
+.report .cite { padding: 0 2px; font-size: 12px; }

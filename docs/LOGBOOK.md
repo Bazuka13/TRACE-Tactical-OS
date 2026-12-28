@@ -50,6 +50,10 @@ It lets us compare what we first thought against where we are now.
 | 027 | 2026-12-27 | P3c | STAGE-END | Win probability v2 (test log-loss 0.455 vs 0.519) and threat model v2 (PR-AUC 0.370 vs 0.197) on the corpus; match page gets win chart, swings, danger rings, off-guard deaths |
 | 028 | 2026-12-27 | P3d | STAGE-START + DECISION | Match summary from rule-based findings (plain template, optional LLM that may only rephrase them); legacy API, web app and old pipeline removed (tag `legacy-dashboard`); MVP timing check |
 | 029 | 2026-12-27 | P3d | STAGE-END | Match summary live (20 finding types, template text, guarded LLM hook); legacy code removed (last at `b72f530`); MVP: 303 MB demo to full match page in 33 s |
+| 030 | 2026-12-27 | P3e | STAGE-START + DECISION | AI match report: LLM agent with read-only tools over the match data and retrieval over past matches, number and citation guard; provider to be chosen by the owner |
+| 031 | 2026-12-27 | P3e | DECISION + CHANGE | Free LLM provider through one OpenAI-compatible client (Groq gpt-oss-120b by default); report agent, guard, endpoints and web card built; real-model evaluation waits for a key |
+| 032 | 2026-12-27 | P3e | ISSUE + CHANGE | Gemini key on the free tier (Pro models blocked, free models overloaded); free providers surveyed; nvidia and openrouter/free presets added; Groq stays the default |
+| 033 | 2026-12-28 | P3e | ISSUE + CHANGE | Groq evaluation: reports passed the number check but held 1-3 errors each; facts per team and player, ownership check, sentence drop, opt-in fact check; 6/6 from the model at 0.8 errors a report, 14 s, 2.2 requests |
 
 ---
 
@@ -1697,3 +1701,242 @@ local suite (569 passed) was the check.
 - **LLM provider for the summary:** the owner's choice (or none). The hook and the number guard are in place.
 - **Next phase:** P4 models v2: per-map calibration (Ancient, Anubis and Nuke ECE about 0.05), double-kill swings
   and denser threat labels.
+
+---
+
+## Entry 030 — P3e start: AI match report (agent)
+
+**Date:** 2026-12-27  **Type:** STAGE-START + DECISION  **Phase:** P3e  **Branch:** `phase3e-ai-report`
+
+P3d was merged into master as PR #8.
+
+### 30.1 Why
+- **Owner request:** use a real LLM, with agent techniques such as retrieval, to write the match report.
+- **Fit:** this extends the P3d summary. The template states findings one at a time; a report explains what
+  decided the match and what to work on.
+
+### 30.2 Decisions
+- **Grounding:** the findings engine and the exact analytics stay the source of truth. The LLM gets read-only
+  tools over them (plan §5.4) and never computes a number itself.
+- **Retrieval:**
+  - It starts as structured queries over stored analytics (team, map, player, kind of finding), across the
+    organisation's matches and the pro corpus.
+  - A vector index over finding texts is added only if coaches ask questions that structured queries miss.
+- **Guard:**
+  - Every number in the report must come from a tool result in the same run, and every claim cites rounds.
+  - A failing report is retried once, then the template is used.
+- **Evaluation before shipping:** a fixed set of matches, scored on number-check pass rate, claim accuracy,
+  latency, cost per report, and a blind comparison with the template.
+- **Provider:** the owner's choice, asked at the start of this stage. Nothing is built against a provider
+  until then.
+
+---
+
+## Entry 031 — P3e: free LLM provider, report agent built
+
+**Date:** 2026-12-27  **Type:** DECISION + CHANGE  **Phase:** P3e  **Branch:** `phase3e-ai-report`
+
+### 31.1 Provider decision
+- **Constraint:** the owner's paid AI plan ends in January, and the report must not depend on a paid
+  service. A subscription and an API are billed apart anyway, and no frontier API is free.
+- **Approach:** one client in `tracecore.insights.llm` speaks the OpenAI-compatible chat API with tool calling, using
+  only the standard library. Groq, Gemini, OpenRouter, a local Ollama and any compatible URL work by setting.
+- **Default: Groq with `openai/gpt-oss-120b`.** It is an open-weights model, and Groq's docs list tool calling for it.
+  Third-party reports put the free tier, cut on 14 December 2026, at about 100 requests a day and 200K tokens a day
+  per model. Groq's console is the authority on current limits.
+- **Not the default:**
+  - Gemini's free tier may use prompts and answers to improve Google's products, which is wrong for a team's private
+    matches.
+  - OpenRouter's `:free` models allow about 50 requests a day without a top-up.
+  - A local model on this laptop (no GPU) would be slow; Ollama stays an option for a machine with a GPU.
+
+### 31.2 Built
+- **Agent (`tracecore.insights.report`):**
+  - The first message has the result, the rosters and every finding.
+  - Tools: `team_stats`, `player_stats`, `round_detail`, `biggest_swings`, `threat_report`, plus `team_history`
+    (this organisation's matches or the pro corpus).
+  - At most 4 requests may call tools, with 6 tool calls in all, then it must answer. Tool results give rounded,
+    readable numbers (percentages as whole numbers), so the model can quote them instead of computing.
+- **Guard:**
+  - Every number must appear in the context or a tool result of the run, and cited rounds must exist (at least one
+    citation, at least 80 words).
+  - A failing report is sent back once with the problems listed. If it fails again, the template is used and nothing
+    is saved.
+- **Quota:**
+  - The template summary no longer calls an LLM. Before, a configured provider would have spent a request every
+    time a new match was viewed.
+  - The report is written only on request: owners and analysts can write it (players get 403), it is saved with the
+    match store, and one runs at a time per match.
+- **API:** `GET` and `POST /api/v1/matches/{id}/report`. A used-up quota answers 429 with the provider's wait time;
+  other provider failures answer 502.
+- **Web:** an AI report card under the summary. It renders headings, lists and bold text; `[R5]` citations open the
+  replay at that round; a footnote gives the model, time and request count.
+- **Evaluation CLI:** `python -m tracecore.insights report`. It records pass rate, requests, seconds and tokens, and
+  writes each report beside the template, in random order, for a blind read.
+
+### 31.3 Checks
+- **Tests:**
+  - `tests/test_report.py`: tools against the Match14 tables, the guard, the agent loop with a scripted model
+    (tool call then answer, retry then template, tool budget), provider settings, and the HTTP client against a
+    local server (request format, 429 with retry-after, 401, unreachable).
+  - The end-to-end test covers the report endpoints: off without a provider, 403 for players, written, saved, read
+    back and rewritten.
+- **Browser:** a local stand-in provider spoke the same API, so the real client, the agent, the guard, the saving
+  and the card ran together. The report for Match03 rendered with working citations, in 2 requests and 1.1 s.
+- **Not yet measured:** no real model has run, because that needs the owner's free key in `.env`. The exit checks of
+  P3e are still open: pass rate, blind comparison, latency and requests on real matches.
+
+
+---
+
+## Entry 032 — P3e: Gemini test, free providers surveyed
+
+**Date:** 2026-12-27  **Type:** ISSUE + CHANGE  **Phase:** P3e  **Branch:** `phase3e-ai-report`
+
+### 32.1 Gemini test (the owner's key)
+- **Key:** it is valid and lists 75 models.
+- **Gemini 4 Neon** (the Pro-plan model): every request hit quota errors named "FreeTier". The key's project has no
+  billing, so paid models have no quota. The Pro plan's monthly API credits need billing on the project, with a $5
+  prepaid balance, which is not free.
+- **Free models:** Gemini 3.8 Flash answered 503 ("high demand"). Hydrogen and Flash-latest timed out after 75-150 s.
+- **Changes:** the client now retries 500/502/503/504 twice, report requests allow 8192 tokens (thinking models
+  count their reasoning in it), and a cut-off answer fails the check.
+- **Decision:** the owner will supply a free Groq key. The project needs a normal free tier, not high limits.
+
+### 32.2 Free providers, December 2026 (from provider docs and third-party trackers; limits change)
+| Provider | Free terms | Tool calling | Verdict |
+|---|---|---|---|
+| Groq | about 100 requests a day on gpt-oss-120b / 20b and Qwen | in Groq's docs | default |
+| NVIDIA build.nvidia.com | free for prototyping, about 40 requests a minute, many open models | reported, check per model | preset `nvidia` |
+| OpenRouter `:free` | about 50 requests a day (1,000 after a $10 top-up), small set of free models | the `openrouter/free` router picks one that can | preset, default model `openrouter/free` |
+| Gemini free tier | Flash-class models; prompts may improve Google's products | yes | overloaded when tested |
+| Mistral | free API keys unclear since the Experiment plan changed | — | not added |
+| GitHub Models | reported retired in July 2026 | — | not added |
+| Cerebras | trial credit with a card | — | not added |
+| Local (Ollama) | free | depends on model | slow without a GPU |
+
+
+---
+
+## Entry 033 — P3e: Groq evaluation and report accuracy
+
+**Date:** 2026-12-28  **Type:** ISSUE + CHANGE  **Phase:** P3e  **Branch:** `phase3e-ai-report`
+
+### 33.1 First runs on Groq (`openai/gpt-oss-120b`)
+- **Client fixes:**
+  - The first run failed: Groq answered 400 `tool_use_failed`, because gpt-oss calls a tool even when
+    `tool_choice` is `none`. The final answer is now asked with no tools on offer, and a rejected tool call is
+    turned into that answer.
+  - Groq's free plan allows 8,000 tokens a minute and counts the requested output cap in it. The groq preset asks for
+    at most 3,000 tokens (`TRACE_LLM_MAX_TOKENS` overrides it). A 429 that says to come back within 60 s is waited
+    out, up to 3 times.
+  - In the evaluation CLI, a provider error on one match no longer stops the run.
+- **Baseline (6 matches, one per map):** 6 of 6 passed the number check, 5.1 s and 4.0 requests a report.
+- **Reading the reports against the data found 1 to 3 errors in each:**
+  - a number given to the wrong team (G2 got Eternal Fire's "2 of 8 retakes"; theirs was 0 of 6);
+  - comparisons nobody computed ("834 more than doubled 444");
+  - a round's winner misread ("Vitality took round 1");
+  - causes the data does not show ("over-extension", "positioning lapses");
+  - stray tags (`[findings]`) and runs of 8-12 citations.
+
+### 33.2 Changes
+- **First message:**
+  - It now has who won each round, plus one labelled line per team and per player with every stat, including
+    deaths not seen coming.
+  - The opening duels read as pairs ("won the opening duel in 9 rounds and won 7 of those rounds").
+  - The biggest-swing finding says who won the round ("... HEROIC still won it.").
+- **Prompt:**
+  - each number stays with its team, player and stat;
+  - digits, not number words;
+  - no comparisons of its own;
+  - check the round winners;
+  - at most 3 citations a sentence;
+  - no guessed causes;
+  - call a tool only with the arguments it lists.
+- **Check, per sentence:**
+  - **Numbers:** every number must be in the data, and number words count as numbers ("twelve" is 12).
+  - **Owner:** a number must belong to the sentence's team or player. A sentence is about the players it names,
+    else the teams it names and the team of the heading it sits under. A team is checked against the team's own
+    lines, not its players'. "vs" and "the opponent" also allow the other team's number.
+  - **Comparison words:** "doubled", "twice as" and the like must be words the data itself uses.
+  - **Rounds:** cited rounds must exist.
+- **Repair:**
+  - When at most 3 sentences fail and the rest still passes, those sentences are left out. Otherwise the report is
+    sent back once, and the template is the last resort.
+  - The left-out sentences are saved with the report, and the web card's footnote counts them.
+- **Tidying:**
+  - `[ R14 ]`, `[R3-8]` and `[R1, R13]` become `[R14]`, `[R3]–[R8]` and `[R1] [R13]`;
+  - other bracket tags go;
+  - runs of 4 or more citations shrink.
+- **Tool calls:** arguments a tool does not have are ignored, because gpt-oss sent `{"": {}}` and then called again.
+  A repeated call gets a pointer to the earlier result.
+- **Fact check by the model:**
+  - It is opt-in (`TRACE_LLM_VERIFY=1`).
+  - A problem counts only when its quote is in the report and its evidence is in the data, word for word. The
+    sentence is then left out; the report is not rewritten.
+- **CLI:** `--transcripts` writes every request and reply to `<out>/<match>.jsonl`.
+
+### 33.3 Evaluation runs (same 6 matches; errors counted by reading every claim against the data)
+| Run | Pipeline | From the model | Retried | Mean s | Requests | Tokens a report | Errors in the reports |
+|---|---|---|---|---|---|---|---|
+| 1 | numbers and citations only | 6/6 | 0 | 5.1 | 4.0 | 7,700 | 1-3 in each |
+| 2 | + labelled facts, ownership check, fact check with a full rewrite | 3/6 | 5 | 91.7 | 4.5 | 18,500 | 6 in the 3 that passed |
+| 3 | + false-alarm fixes, sentence drop, fact check off, threat counts in the first message | 6/6 | 0 | 14.0 | 2.2 | 7,800 | 5 in 6 (0.8 a report) |
+
+- **Run 2's fallbacks were mostly false alarms of the new check:**
+  - A spaced citation (`[ R14 ]`) was stripped as a tag, so the report "cited no round".
+  - "Increase trade kills (16 of 85)" under the Eternal Fire heading was read as a claim about G2, because the
+    sentence named G2.
+  - The slowdown came from the 8,000 tokens a minute: the fact check and the rewrite doubled the tokens a report.
+- **Run 2's fact check:**
+  - It ran 5 times. 2 answers could not be read (it hit the 3,000-token cap; one came back empty).
+  - Of the 6 problems I checked, 1 was right ("the single eco round was won"; it was 0 of 1). The others said data
+    was missing that the findings had.
+  - In one report its rewrite brought in an error: an eco record read as an anti-eco record.
+- **Run 3's errors:**
+  - HEROIC-paiN: "snow's kill ... secured the round" (HEROIC won round 1); "2 deaths not seen coming" (HEROIC had 4);
+    "sealed the final four rounds" (paiN won 4 of the last 5).
+  - MOUZ-HEROIC: "5 rounds lost after winning the opening duel" (2; 5 is rounds won after losing it); an invented
+    "lost 5 rounds after a successful flash".
+  - Minor: "from 80%" for a round that was at least 80%; one report repeated its last section.
+  - Match14, G2-Eternal Fire, Spirit-MongolZ and Vitality-Astralis had no errors.
+  - 3 sentences were left out by the check, each for an opponent's number in a comparison ("461 vs 342"). Their
+    numbers were right, so the final check keeps them. Two still carry a claim no check sees: MOUZ's "flash
+    advantage" with fewer flashes, and Spirit "forced more trades". The third is only misleading ("only 150 utility
+    damage compared with 136").
+- **After run 3:**
+  - Three of its errors led to the swing wording, the opening-duel pairs and team lines.
+  - Saved drafts and reports from all runs (21) were replayed through the final check. It raised no false alarm and
+    left out 5 sentences, all wrong:
+    - G2's "2 of 8 retakes";
+    - Eternal Fire's "utility damage (212)", which is MAJ3R's;
+    - MAJ3R's "166" win probability, which is Wicadia's;
+    - two "doubled" comparisons.
+
+### 33.4 Quota
+- The final live run stopped at Groq's daily limit for `gpt-oss-120b`: 200,000 tokens a day, a rolling window.
+  The day's evaluations had used it all.
+- At about 7,800 tokens a report, that is about 25 reports a day on the free plan. The API answers 429 with the
+  provider's wait time when it is used up.
+- **Still to do:** run the 6-match evaluation again once the quota is back, to measure the changes made after run 3.
+
+### 33.5 Checks
+- **Tests:** 553 passed, and pyflakes is clean. The web app type-checks.
+- **New tests:**
+  - tidying;
+  - comparison words;
+  - numbers given to the wrong team, to a teammate, or under the other team's heading;
+  - number words;
+  - "vs" sentences and round lists;
+  - a failing sentence left out with no extra request;
+  - the fact check: drops only what is backed by evidence, unreadable answers, provider errors, on and off;
+  - stray tool arguments;
+  - the swing wording.
+
+### 33.6 Still open
+- **Errors no check sees:**
+  - a stat confused within one team (rounds won vs lost after the opening duel);
+  - a stat the data does not have;
+  - a sequence misread ("the final four rounds").
+- **The other P3e exit checks:** a blind read of report versus template by the owner (the files are in
+  `data/report_eval_v3/`), and the report card in the browser.
