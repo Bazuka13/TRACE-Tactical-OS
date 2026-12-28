@@ -202,6 +202,10 @@ export interface AiReport {
   requests: number;
   tool_calls: { tool: string; args: Record<string, unknown> }[];
   retried: boolean;
+  /** sentences left out because they failed the number check */
+  dropped?: string[];
+  /** the model's optional fact check (TRACE_LLM_VERIFY) */
+  verified?: { problems: { quote: string; evidence: string; why: string }[] | null; dropped: string[] } | null;
   tokens: { prompt_tokens: number; completion_tokens: number };
   seconds: number;
   created_at: string;

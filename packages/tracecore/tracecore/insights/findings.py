@@ -310,8 +310,13 @@ def swings(c):
     team = c.pteam.get(a)
     side = c.side_of(team, r) if team is not None else None
     p0, p1 = (k.p_before, k.p_after) if side == 0 else (1 - k.p_before, 1 - k.p_after)
-    text = 'The biggest swing: %s killing %s in round %d took %s from %d%% to %d%% to win the round.' % (
-        c.pname.get(a, '?'), c.pname.get(v, '?'), r, c.tn(team) if team is not None else 'their team', _pct(p0, 1), _pct(p1, 1))
+    rr = c.rounds[c.rounds.round_num == r]
+    winner = rr.winner_team_id.iloc[0] if len(rr) else None
+    who = c.tn(team) if team is not None else 'their team'
+    # say who won the round: a big swing for a team that still lost it reads as a win otherwise
+    end = '' if winner is None or pd.isna(winner) else ' They won it.' if int(winner) == team else ' %s still won it.' % c.tn(winner)
+    text = "The biggest swing: %s killing %s in round %d raised %s's chance to win the round from %d%% to %d%%.%s" % (
+        c.pname.get(a, '?'), c.pname.get(v, '?'), r, who, _pct(p0, 1), _pct(p1, 1), end)
     return [Finding('big_swing', 'moment', 'Biggest swing', text, 0.55, team_id=team, slot=a,
                     facts={'round': r, 'from_pct': _pct(p0, 1), 'to_pct': _pct(p1, 1)}, rounds=[r],
                     moment={'round': r, 't': round(float(k.t), 2) if 't' in s else 0})]

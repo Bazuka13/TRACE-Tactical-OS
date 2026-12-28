@@ -1,7 +1,8 @@
-# python -m tracecore.insights report [match_id ...] [--n 6] [--out data/report_eval] [--pause 20]
+# python -m tracecore.insights report [match_id ...] [--n 6] [--out data/report_eval] [--pause 20] [--transcripts]
 """Evaluate the AI match report with the configured provider (TRACE_LLM_PROVIDER, see tracecore.insights.llm) on local
 match stores. It records, per match:
-- whether the report passed the number check;
+- whether the report passed the number check, and the sentences dropped because they failed it;
+- what the model's fact check found and dropped (with TRACE_LLM_VERIFY=1);
 - requests, tool calls, seconds and tokens.
 
 It also writes each report next to the template summary, in random order, for a blind read:
@@ -48,6 +49,21 @@ def match_data(mid):
     return data
 
 
+class Recorder:
+    """Wraps the chat client and appends every request's last message and the reply to a JSONL file."""
+
+    def __init__(self, chat, path):
+        self.inner, self.path = chat, path
+        self.provider, self.model, self.max_tokens = chat.provider, chat.model, getattr(chat, 'max_tokens', None)
+
+    def chat(self, messages, **kw):
+        out = self.inner.chat(messages, **kw)
+        with open(self.path, 'a', encoding='utf-8') as f:
+            f.write(json.dumps({'system': messages[0]['content'][:60], 'n_messages': len(messages), 'last': messages[-1],
+                                'tools': bool(kw.get('tools')), 'reply': out}, ensure_ascii=False, default=str) + '\n')
+        return out
+
+
 def pro_history(team, map_name, source):
     from tracecore.analytics import scouting
     return scouting.report(team, map_name=map_name, match_ids=scouting.corpus_matches())
@@ -63,6 +79,7 @@ def report(argv):
     ap.add_argument('--n', type=int, default=6)
     ap.add_argument('--out', default=None, help='folder for the reports (default data/report_eval)')
     ap.add_argument('--pause', type=float, default=20.0, help='seconds between matches (free tiers limit requests a minute)')
+    ap.add_argument('--transcripts', action='store_true', help='write every request and reply to <out>/<match>.jsonl')
     a = ap.parse_args(argv)
     _load_env()
     chat = llm.client()
@@ -84,9 +101,13 @@ def report(argv):
         data = match_data(mid)
         findings = match_findings(data)
         tools = MatchTools(data, findings, history=pro_history)
+        model = chat
+        if a.transcripts:
+            (out / (mid + '.jsonl')).unlink(missing_ok=True)
+            model = Recorder(chat, out / (mid + '.jsonl'))
         for attempt in (1, 2):
             try:
-                rep = write_report(tools, chat)
+                rep = write_report(tools, model)
                 break
             except llm.RateLimited as e:
                 if attempt == 2:
@@ -97,29 +118,39 @@ def report(argv):
                 print('rate limited; waiting %.0f s' % wait)
                 time.sleep(wait)
             except llm.LLMError as e:
-                print('%s: provider error: %s' % (mid, e))
-                rep = None
+                print('%s: provider error: %s' % (mid, str(e)[:300]))
+                rep = {'source': 'error', 'error': str(e)[:300]}
                 break
         if rep is None:
             break
+        if rep['source'] == 'error':  # one failed match does not stop the run
+            rows.append({'match': mid, 'source': 'error', 'error': rep['error'], 'requests': 0, 'retried': False, 'seconds': 0,
+                         'tokens': {'prompt_tokens': 0, 'completion_tokens': 0}, 'tool_calls': [], 'words': 0})
+            continue
         words = len(rep['text'].split())
         row = {'match': mid, 'source': rep['source'], 'requests': rep['requests'], 'tool_calls': [c['tool'] for c in rep['tool_calls']],
                'retried': rep['retried'], 'seconds': rep['seconds'], 'tokens': rep['tokens'], 'words': words,
-               'error': rep.get('error')}
+               'error': rep.get('error'), 'dropped': rep.get('dropped') or [], 'verified': rep.get('verified')}
         versions = [('ai', rep['text']), ('template', template_summary(findings)['text'])]
         rng.shuffle(versions)
         row['blind_key'] = {'Version 1': versions[0][0], 'Version 2': versions[1][0]}
         (out / (mid + '.md')).write_text('# %s\n\n## Version 1\n\n%s\n\n## Version 2\n\n%s\n' % (mid, versions[0][1], versions[1][1]),
                                          encoding='utf-8')
         rows.append(row)
-        print('%-48s %-8s requests=%d tools=%-40s %5.1fs %4d words%s' % (
-            mid[:48], rep['source'], rep['requests'], ','.join(row['tool_calls'])[:40], rep['seconds'], words,
+        v = rep.get('verified') or {}
+        check = 'off' if not v else 'unread' if v.get('problems') is None else '%d found, %d dropped' % (
+            len(v['problems']), len(v.get('dropped') or []))
+        print('%-48s %-8s requests=%d tools=%-34s %5.1fs %4d words  dropped %d  fact check: %s%s' % (
+            mid[:48], rep['source'], rep['requests'], ','.join(row['tool_calls'])[:34], rep['seconds'], words,
+            len(row['dropped']), check,
             ('  ' + rep['error']) if rep.get('error') else ''))
     if not rows:
         return 1
     passed = sum(r['source'] == 'llm' for r in rows)
     summary = {'provider': chat.provider, 'model': chat.model, 'matches': len(rows), 'passed_number_check': passed,
                'retried': sum(r['retried'] for r in rows),
+               'sentences_dropped': sum(len(r.get('dropped') or []) for r in rows),
+               'fact_check_dropped': sum(len((r.get('verified') or {}).get('dropped') or []) for r in rows),
                'mean_seconds': round(sum(r['seconds'] for r in rows) / len(rows), 1),
                'mean_requests': round(sum(r['requests'] for r in rows) / len(rows), 1),
                'tokens': {k: sum(r['tokens'][k] for r in rows) for k in ('prompt_tokens', 'completion_tokens')}}

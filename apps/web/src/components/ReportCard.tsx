@@ -76,6 +76,7 @@ export function ReportCard({ matchId, onRound }: { matchId: string; onRound: (r:
   const mayWrite = available && can.upload(org);
   if (!report && !mayWrite) return null;
   const go = (r: number) => onRound(r, 0);
+  const left = (report?.dropped?.length ?? 0) + (report?.verified?.dropped?.length ?? 0);
   return (
     <div className="card report">
       <div className="report-head">
@@ -108,7 +109,8 @@ export function ReportCard({ matchId, onRound }: { matchId: string; onRound: (r:
       {report && !write.isPending ? (
         <p className="faint" style={{ margin: '10px 0 0', fontSize: 12 }}>
           Written by {report.model} ({report.provider}) {timeAgo(report.created_at)} in {report.seconds} s and {report.requests} requests;
-          every number checked against the match data.
+          every number checked against the match data
+          {left ? `; ${left} sentence${left === 1 ? '' : 's'} that failed the check left out` : ''}.
         </p>
       ) : null}
     </div>

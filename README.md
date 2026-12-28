@@ -137,13 +137,19 @@ A plain template writes the summary, so it needs no LLM and viewing a match neve
 On request (owners and analysts, **Write AI report** on the match page), an LLM agent writes a coach's report: what
 decided the match, the key players, what each team should work on (`tracecore.insights.report`).
 
-- It gets the result and every finding, and can call read-only tools for more: team and player stats, any round in
-  detail, the biggest win-probability swings, the threat report, and a team's past matches (this organisation's or
-  the pro corpus).
-- Every number in the report must appear in the data it was given or a tool result; every round it cites as `[R5]`
-  must exist and becomes a link to the replay. A report that fails is sent back once, then the template is used.
+- It gets the result, who won each round, every team's and player's stats and every finding, and can call
+  read-only tools for more: any round in detail, the biggest win-probability swings, the threat report, and a
+  team's past matches (this organisation's or the pro corpus).
+- The check: every number must appear in the data, with the team or player the data gives it to, and no comparison
+  word (double, twice as) the data does not use; every round it cites as `[R5]` must exist and becomes a link to the
+  replay. A sentence that fails is left out when the rest still makes a report; otherwise the report is sent back
+  once, then the template is used.
+- `TRACE_LLM_VERIFY=1` adds a fact-check request: the model lists claims the data shows wrong, and those it backs
+  with the data's own words are left out. It is off by default because on `gpt-oss-120b` most of what it flagged
+  was right (logbook entry 033).
 - It is written once and saved with the match (`analytics/ai_report.json`); **Rewrite** asks again.
-- It uses 2-5 requests, so it fits free tiers. Any provider with an OpenAI-compatible API works:
+- It uses 1-4 requests and about 8,000 tokens. Groq's free plan for `gpt-oss-120b` allows 8,000 tokens a minute and
+  200,000 a day, so about 25 reports a day. Any provider with an OpenAI-compatible API works:
 
 | `TRACE_LLM_PROVIDER` | Key | Model |
 |---|---|---|
@@ -155,8 +161,9 @@ decided the match, the key players, what each team should work on (`tracecore.in
 | `openai_compatible` | `TRACE_LLM_API_KEY` | `TRACE_LLM_MODEL`, with `TRACE_LLM_BASE_URL` |
 
 Put these in `.env` (see `.env.example`). Only the match's statistics, with team and player names, are sent. To
-measure a provider on local matches: `python -m tracecore.insights report --n 6` (pass rate, requests, time, tokens,
-and each report beside the template for a blind read in `data/report_eval/`).
+measure a provider on local matches: `python -m tracecore.insights report --n 6` (pass rate, sentences left out,
+requests, time, tokens, and each report beside the template for a blind read in `data/report_eval/`; `--transcripts`
+also writes every request and reply).
 
 ## Quick start (local development)
 

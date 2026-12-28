@@ -22,6 +22,7 @@ Two uses: `narrator()` rephrases the template summary in one request; `client()`
 import json
 import logging
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -29,7 +30,8 @@ import urllib.request
 log = logging.getLogger('trace.insights')
 
 PRESETS = {
-    'groq': {'base_url': 'https://api.groq.com/openai/v1', 'key_env': 'GROQ_API_KEY', 'model': 'openai/gpt-oss-120b'},
+    # groq's free plan allows 8000 tokens a minute and counts the requested output cap in it
+    'groq': {'base_url': 'https://api.groq.com/openai/v1', 'key_env': 'GROQ_API_KEY', 'model': 'openai/gpt-oss-120b', 'max_tokens': 3000},
     'nvidia': {'base_url': 'https://integrate.api.nvidia.com/v1', 'key_env': 'NVIDIA_API_KEY', 'model': None},
     'openrouter': {'base_url': 'https://openrouter.ai/api/v1', 'key_env': 'OPENROUTER_API_KEY', 'model': 'openrouter/free'},
     'gemini': {'base_url': 'https://generativelanguage.googleapis.com/v1beta/openai', 'key_env': 'GEMINI_API_KEY', 'model': None},
@@ -55,16 +57,22 @@ class ChatClient:
 
     OVERLOADED = (500, 502, 503, 504)  # temporary on the provider's side: worth a short wait and another try
 
-    def __init__(self, provider, base_url, model, api_key=None, timeout=90, retry_waits=(2, 6)):
+    def __init__(self, provider, base_url, model, api_key=None, timeout=90, retry_waits=(2, 6), max_tokens=None,
+                 rate_wait_max=60, rate_retries=3, verify=False):
         self.provider, self.base_url, self.model = provider, base_url.rstrip('/'), model
         self._key, self.timeout, self.retry_waits = api_key, timeout, tuple(retry_waits)
+        self.max_tokens = max_tokens  # this provider's cap on output per request (None: the caller's)
+        # a per-minute limit says when to come back: wait for it if that is soon, instead of failing the report
+        self.rate_wait_max, self.rate_retries = rate_wait_max, rate_retries
+        self.verify = verify  # the AI report's optional fact-check request (TRACE_LLM_VERIFY)
 
     def __repr__(self):  # never shows the key
         return 'ChatClient(%s, %s)' % (self.provider, self.model)
 
-    def chat(self, messages, tools=None, tool_choice='auto', max_tokens=1200, temperature=0.2):
+    def chat(self, messages, tools=None, tool_choice='auto', max_tokens=None, temperature=0.2):
         """One request. Returns the assistant message: {'content': str | None, 'tool_calls': [...]} plus 'usage'."""
-        body = {'model': self.model, 'messages': messages, 'max_tokens': max_tokens, 'temperature': temperature}
+        cap = min(x for x in (max_tokens, self.max_tokens, None if max_tokens or self.max_tokens else 1200) if x)
+        body = {'model': self.model, 'messages': messages, 'max_tokens': cap, 'temperature': temperature}
         if tools:
             body['tools'] = tools
             body['tool_choice'] = tool_choice
@@ -72,14 +80,22 @@ class ChatClient:
                                      headers={'Content-Type': 'application/json', 'User-Agent': 'trace-insights'})
         if self._key:
             req.add_header('Authorization', 'Bearer ' + self._key)
-        for wait in (*self.retry_waits, None):  # None: the last try
+        overloaded, limited = list(self.retry_waits), self.rate_retries
+        while True:
             try:
                 out = self._send(req)
                 break
             except urllib.error.HTTPError as e:
-                if e.code in self.OVERLOADED and wait is not None:
+                if e.code in self.OVERLOADED and overloaded:
+                    wait = overloaded.pop(0)
                     log.info('%s answered %d (overloaded); trying again in %s s', self.provider, e.code, wait)
                     time.sleep(wait)
+                    continue
+                wait = retry_after(e.headers)
+                if e.code == 429 and limited and wait is not None and wait <= self.rate_wait_max:
+                    limited -= 1
+                    log.info('%s rate limit; waiting %.1f s as it asked', self.provider, wait)
+                    time.sleep(wait + 0.5)
                     continue
                 self._raise(e)
         try:
@@ -101,13 +117,24 @@ class ChatClient:
     def _raise(self, e):
         detail = e.read().decode(errors='replace')[:300]
         if e.code == 429:
-            ra = (e.headers.get('retry-after') or '').strip()
-            try:
-                wait = float(ra) if ra else None
-            except ValueError:
-                wait = None
-            raise RateLimited('%s rate limit: %s' % (self.provider, detail), wait)
+            raise RateLimited('%s rate limit: %s' % (self.provider, detail), retry_after(e.headers))
         raise LLMError('%s answered %d: %s' % (self.provider, e.code, detail))
+
+
+def retry_after(headers):
+    """Seconds until a rate limit lifts: the Retry-After header, else a reset header like '3.21s' or '1m2.5s'."""
+    ra = (headers.get('retry-after') or '').strip()
+    try:
+        if ra:
+            return float(ra)
+    except ValueError:
+        pass
+    for h in ('x-ratelimit-reset-tokens', 'x-ratelimit-reset-requests'):
+        m = re.fullmatch(r'(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?', (headers.get(h) or '').strip())
+        if m and any(m.groups()):
+            h_, m_, s_ = m.groups()
+            return int(h_ or 0) * 3600 + int(m_ or 0) * 60 + float(s_ or 0)
+    return None
 
 
 def settings():
@@ -134,7 +161,11 @@ def settings():
 def client():
     """The configured ChatClient, or None (AI report off, template summary only)."""
     s = settings()
-    return ChatClient(*s[:3], api_key=s[3]) if s else None
+    if not s:
+        return None
+    cap = os.environ.get('TRACE_LLM_MAX_TOKENS', '').strip()
+    return ChatClient(*s[:3], api_key=s[3], max_tokens=int(cap) if cap.isdigit() else PRESETS[s[0]].get('max_tokens'),
+                      verify=os.environ.get('TRACE_LLM_VERIFY', '').strip().lower() in ('1', 'true', 'yes', 'on'))
 
 
 INSTRUCTIONS = (

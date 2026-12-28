@@ -53,6 +53,7 @@ It lets us compare what we first thought against where we are now.
 | 030 | 2026-12-27 | P3e | STAGE-START + DECISION | AI match report: LLM agent with read-only tools over the match data and retrieval over past matches, number and citation guard; provider to be chosen by the owner |
 | 031 | 2026-12-27 | P3e | DECISION + CHANGE | Free LLM provider through one OpenAI-compatible client (Groq gpt-oss-120b by default); report agent, guard, endpoints and web card built; real-model evaluation waits for a key |
 | 032 | 2026-12-27 | P3e | ISSUE + CHANGE | Gemini key on the free tier (Pro models blocked, free models overloaded); free providers surveyed; nvidia and openrouter/free presets added; Groq stays the default |
+| 033 | 2026-12-28 | P3e | ISSUE + CHANGE | Groq evaluation: reports passed the number check but held 1-3 errors each; facts per team and player, ownership check, sentence drop, opt-in fact check; 6/6 from the model at 0.8 errors a report, 14 s, 2.2 requests |
 
 ---
 
@@ -1813,3 +1814,129 @@ P3d was merged into master as PR #8.
 | GitHub Models | reported retired in July 2026 | — | not added |
 | Cerebras | trial credit with a card | — | not added |
 | Local (Ollama) | free | depends on model | slow without a GPU |
+
+
+---
+
+## Entry 033 — P3e: Groq evaluation and report accuracy
+
+**Date:** 2026-12-28  **Type:** ISSUE + CHANGE  **Phase:** P3e  **Branch:** `phase3e-ai-report`
+
+### 33.1 First runs on Groq (`openai/gpt-oss-120b`)
+- **Client fixes:**
+  - The first run failed: Groq answered 400 `tool_use_failed`, because gpt-oss calls a tool even when
+    `tool_choice` is `none`. The final answer is now asked with no tools on offer, and a rejected tool call is
+    turned into that answer.
+  - Groq's free plan allows 8,000 tokens a minute and counts the requested output cap in it. The groq preset asks for
+    at most 3,000 tokens (`TRACE_LLM_MAX_TOKENS` overrides it). A 429 that says to come back within 60 s is waited
+    out, up to 3 times.
+  - In the evaluation CLI, a provider error on one match no longer stops the run.
+- **Baseline (6 matches, one per map):** 6 of 6 passed the number check, 5.1 s and 4.0 requests a report.
+- **Reading the reports against the data found 1 to 3 errors in each:**
+  - a number given to the wrong team (G2 got Eternal Fire's "2 of 8 retakes"; theirs was 0 of 6);
+  - comparisons nobody computed ("834 more than doubled 444");
+  - a round's winner misread ("Vitality took round 1");
+  - causes the data does not show ("over-extension", "positioning lapses");
+  - stray tags (`[findings]`) and runs of 8-12 citations.
+
+### 33.2 Changes
+- **First message:**
+  - It now has who won each round, plus one labelled line per team and per player with every stat, including
+    deaths not seen coming.
+  - The opening duels read as pairs ("won the opening duel in 9 rounds and won 7 of those rounds").
+  - The biggest-swing finding says who won the round ("... HEROIC still won it.").
+- **Prompt:**
+  - each number stays with its team, player and stat;
+  - digits, not number words;
+  - no comparisons of its own;
+  - check the round winners;
+  - at most 3 citations a sentence;
+  - no guessed causes;
+  - call a tool only with the arguments it lists.
+- **Check, per sentence:**
+  - **Numbers:** every number must be in the data, and number words count as numbers ("twelve" is 12).
+  - **Owner:** a number must belong to the sentence's team or player. A sentence is about the players it names,
+    else the teams it names and the team of the heading it sits under. A team is checked against the team's own
+    lines, not its players'. "vs" and "the opponent" also allow the other team's number.
+  - **Comparison words:** "doubled", "twice as" and the like must be words the data itself uses.
+  - **Rounds:** cited rounds must exist.
+- **Repair:**
+  - When at most 3 sentences fail and the rest still passes, those sentences are left out. Otherwise the report is
+    sent back once, and the template is the last resort.
+  - The left-out sentences are saved with the report, and the web card's footnote counts them.
+- **Tidying:**
+  - `[ R14 ]`, `[R3-8]` and `[R1, R13]` become `[R14]`, `[R3]–[R8]` and `[R1] [R13]`;
+  - other bracket tags go;
+  - runs of 4 or more citations shrink.
+- **Tool calls:** arguments a tool does not have are ignored, because gpt-oss sent `{"": {}}` and then called again.
+  A repeated call gets a pointer to the earlier result.
+- **Fact check by the model:**
+  - It is opt-in (`TRACE_LLM_VERIFY=1`).
+  - A problem counts only when its quote is in the report and its evidence is in the data, word for word. The
+    sentence is then left out; the report is not rewritten.
+- **CLI:** `--transcripts` writes every request and reply to `<out>/<match>.jsonl`.
+
+### 33.3 Evaluation runs (same 6 matches; errors counted by reading every claim against the data)
+| Run | Pipeline | From the model | Retried | Mean s | Requests | Tokens a report | Errors in the reports |
+|---|---|---|---|---|---|---|---|
+| 1 | numbers and citations only | 6/6 | 0 | 5.1 | 4.0 | 7,700 | 1-3 in each |
+| 2 | + labelled facts, ownership check, fact check with a full rewrite | 3/6 | 5 | 91.7 | 4.5 | 18,500 | 6 in the 3 that passed |
+| 3 | + false-alarm fixes, sentence drop, fact check off, threat counts in the first message | 6/6 | 0 | 14.0 | 2.2 | 7,800 | 5 in 6 (0.8 a report) |
+
+- **Run 2's fallbacks were mostly false alarms of the new check:**
+  - A spaced citation (`[ R14 ]`) was stripped as a tag, so the report "cited no round".
+  - "Increase trade kills (16 of 85)" under the Eternal Fire heading was read as a claim about G2, because the
+    sentence named G2.
+  - The slowdown came from the 8,000 tokens a minute: the fact check and the rewrite doubled the tokens a report.
+- **Run 2's fact check:**
+  - It ran 5 times. 2 answers could not be read (it hit the 3,000-token cap; one came back empty).
+  - Of the 6 problems I checked, 1 was right ("the single eco round was won"; it was 0 of 1). The others said data
+    was missing that the findings had.
+  - In one report its rewrite brought in an error: an eco record read as an anti-eco record.
+- **Run 3's errors:**
+  - HEROIC-paiN: "snow's kill ... secured the round" (HEROIC won round 1); "2 deaths not seen coming" (HEROIC had 4);
+    "sealed the final four rounds" (paiN won 4 of the last 5).
+  - MOUZ-HEROIC: "5 rounds lost after winning the opening duel" (2; 5 is rounds won after losing it); an invented
+    "lost 5 rounds after a successful flash".
+  - Minor: "from 80%" for a round that was at least 80%; one report repeated its last section.
+  - Match14, G2-Eternal Fire, Spirit-MongolZ and Vitality-Astralis had no errors.
+  - 3 sentences were left out by the check, each for an opponent's number in a comparison ("461 vs 342"). Their
+    numbers were right, so the final check keeps them. Two still carry a claim no check sees: MOUZ's "flash
+    advantage" with fewer flashes, and Spirit "forced more trades". The third is only misleading ("only 150 utility
+    damage compared with 136").
+- **After run 3:**
+  - Three of its errors led to the swing wording, the opening-duel pairs and team lines.
+  - Saved drafts and reports from all runs (21) were replayed through the final check. It raised no false alarm and
+    left out 5 sentences, all wrong:
+    - G2's "2 of 8 retakes";
+    - Eternal Fire's "utility damage (212)", which is MAJ3R's;
+    - MAJ3R's "166" win probability, which is Wicadia's;
+    - two "doubled" comparisons.
+
+### 33.4 Quota
+- The final live run stopped at Groq's daily limit for `gpt-oss-120b`: 200,000 tokens a day, a rolling window.
+  The day's evaluations had used it all.
+- At about 7,800 tokens a report, that is about 25 reports a day on the free plan. The API answers 429 with the
+  provider's wait time when it is used up.
+- **Still to do:** run the 6-match evaluation again once the quota is back, to measure the changes made after run 3.
+
+### 33.5 Checks
+- **Tests:** 553 passed, and pyflakes is clean. The web app type-checks.
+- **New tests:**
+  - tidying;
+  - comparison words;
+  - numbers given to the wrong team, to a teammate, or under the other team's heading;
+  - number words;
+  - "vs" sentences and round lists;
+  - a failing sentence left out with no extra request;
+  - the fact check: drops only what is backed by evidence, unreadable answers, provider errors, on and off;
+  - stray tool arguments;
+  - the swing wording.
+
+### 33.6 Still open
+- **Errors no check sees:**
+  - a stat confused within one team (rounds won vs lost after the opening duel);
+  - a stat the data does not have;
+  - a sequence misread ("the final four rounds").
+- **The other P3e exit checks:** a blind read of report versus template by the owner (the files are in
+  `data/report_eval_v3/`), and the report card in the browser.

@@ -218,9 +218,12 @@ evaluation. **A deep model ships only if it beats its baseline on the held-out t
     kind of finding ("how often do they lose retakes on B?"). It uses structured queries over the stored
     analytics first. A vector index over finding texts is added only if those queries miss what coaches ask.
 - **Accuracy guard:**
-  - Every number in the report must appear in a tool result from this run. Every claim cites its rounds,
-    which become links in the web app.
-  - A report that fails the check is retried once, then falls back to the template.
+  - Every number in the report must appear in a tool result from this run, with the team or player the data
+    gives it to. Every claim cites its rounds, which become links in the web app.
+  - A sentence that fails is left out when the rest still makes a report; otherwise the report is retried once,
+    then falls back to the template.
+  - An optional fact-check request by the model (off by default: on the free model it flagged mostly correct
+    claims; logbook entry 033).
 - **Measured before it ships, on a fixed set of matches:**
   - number-check pass rate and claim accuracy, checked automatically against the stats;
   - time to first word and to the full report, and cost per report;

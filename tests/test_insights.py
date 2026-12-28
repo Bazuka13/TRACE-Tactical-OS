@@ -55,6 +55,21 @@ def test_thrown_rounds_need_an_in_round_gain():
     assert f.text == 'Team 0 lost round 2 after being 90% to win it.' and f.moment == {'round': 2, 't': 27.0}
 
 
+def test_the_biggest_swing_says_who_won_the_round():
+    c = type('C', (), {})()
+    c.rounds = pd.DataFrame({'round_num': [1, 2], 'winner_team_id': [1, 0], 't_team_id': [0, 0], 'ct_team_id': [1, 1]})
+    c.pname, c.pteam = {0: 'snow', 5: 'TeSeS'}, {0: 0, 5: 1}
+    c.tn = lambda t: ['paiN', 'HEROIC'][int(t)]
+    c.side_of = lambda team, r: team  # team 0 is T in both rounds
+    swing = lambda r: pd.DataFrame({'round_num': [r], 'attacker_slot': [0], 'victim_slot': [5], 'p_before': [0.11],
+                                    'p_after': [0.62], 'swing': [0.51], 't': [40.0]})
+    c.swings = swing(1)
+    assert F.swings(c)[0].text == ("The biggest swing: snow killing TeSeS in round 1 raised paiN's chance to win the round "
+                                   "from 11% to 62%. HEROIC still won it.")
+    c.swings = swing(2)
+    assert F.swings(c)[0].text.endswith('from 11% to 62%. They won it.')
+
+
 def _findings():
     return [F.Finding('result', 'match', 'Result', 'A beat B 13-7 on Nuke.', 1.0, facts={'score_winner': 13, 'score_loser': 7}),
             F.Finding('openings', 'team', 'Opening duels', 'A won 14 of 20 opening duels.', 0.6,
