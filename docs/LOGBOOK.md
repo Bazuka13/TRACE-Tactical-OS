@@ -54,6 +54,8 @@ It lets us compare what we first thought against where we are now.
 | 031 | 2026-12-27 | P3e | DECISION + CHANGE | Free LLM provider through one OpenAI-compatible client (Groq gpt-oss-120b by default); report agent, guard, endpoints and web card built; real-model evaluation waits for a key |
 | 032 | 2026-12-27 | P3e | ISSUE + CHANGE | Gemini key on the free tier (Pro models blocked, free models overloaded); free providers surveyed; nvidia and openrouter/free presets added; Groq stays the default |
 | 033 | 2026-12-28 | P3e | ISSUE + CHANGE | Groq evaluation: reports passed the number check but held 1-3 errors each; facts per team and player, ownership check, sentence drop, opt-in fact check; 6/6 from the model at 0.8 errors a report, 14 s, 2.2 requests |
+| 034 | 2026-12-28 | P4 | STAGE-START + DECISION | Models v2 in 5 sub-stages: evaluation harness and dense threat labels, WPA/highlights/mistakes, roles, TRACE-ST on Kaggle GPU, ONNX; P3e merged as PR #9 |
+| 035 | 2026-12-29 | P4a | STAGE-END + CHANGE | Evaluation harness and registry; threat v3 (4 heads, aim and history features) promoted, PR-AUC 0.385 vs 0.370, ambush 0.217 vs 0.127; win per-map ECE is sampling noise; target changed to a noise floor |
 
 ---
 
@@ -1940,3 +1942,171 @@ P3d was merged into master as PR #8.
   - a sequence misread ("the final four rounds").
 - **The other P3e exit checks:** a blind read of report versus template by the owner (the files are in
   `data/report_eval_v3/`), and the report card in the browser.
+
+
+---
+
+## Entry 034 — P4 start: models v2
+
+**Date:** 2026-12-28  **Type:** STAGE-START + DECISION  **Phase:** P4  **Branch:** `phase4-models`
+
+P3e was merged into master as PR #9 (local merge as Bazuka13; GitHub CI is still locked for billing, so the
+local suite was the check). Two P3e items stay open: the last live evaluation once Groq's daily quota is back,
+and the owner's blind read of report against template.
+
+### 34.1 Where the models stand (entry 027)
+- **M1 win probability:** LightGBM v2, test log-loss 0.455 against 0.519 for the alive-count table. ECE is 0.013
+  overall, but 0.044-0.053 on Ancient, Anubis and Nuke.
+- **M2 threat:** LightGBM v2 on "dies within 5 s", sampled once a second; test PR-AUC 0.370 against 0.197.
+- **Open from P3c:**
+  - per-map calibration;
+  - damage and ambush labels;
+  - the lead-time metric;
+  - kill swings that merge two kills in the same half second;
+  - no model registry.
+- **Machine:** 18 CPU cores, 15.6 GB RAM, no NVIDIA GPU. The store has frames at about 10.7 a second.
+
+### 34.2 Plan: five sub-stages
+- **P4a: evaluation harness and dense threat labels**
+  - **Harness, `tracecore.models.evaluate`:** one place for the split, probability metrics (log-loss, Brier, ECE,
+    reliability bins, by map and phase), event metrics, the promotion gate and a registry (`models/registry.json`).
+    The event metrics are PR-AUC, precision at a fixed alert rate, lead time before the event and false alerts per
+    round, scored on every frame of the test matches.
+  - **Threat v3 labels:** dies within 2 s and 5 s, loses 25+ health within 2 s (from frame health, since the store
+    has no damage table), and an ambush sub-type for deaths to an attacker the victim had no line to in the last
+    second (M3).
+  - **Training:** rows at 1 a second, labels from exact event times, evaluated on every frame.
+  - **Win model:** a per-map calibration check, with any fix chosen on validation only.
+- **P4b: WPA (M8), highlights (M9), mistakes (M10)**
+  - **WPA:** credit from the win model per kill, trade, plant and defuse, with kills in the same half second split.
+  - **Impact rating:** built on WPA.
+  - **Highlights:** moments ranked by swing, clutch state, multi-kills and rarity.
+  - **Mistakes:** rules for untraded deaths, isolated deaths, dying with utility unused, and late rotations.
+  - These feed the match page, the findings and the AI report.
+- **P4c: roles (M7)**
+  - Clustering of per-player spatial and event profiles over the corpus (AWPer, entry, lurker, anchor,
+    rotator, support).
+  - Checked against roles known from public team pages for a sample of players.
+- **P4d: TRACE-ST (M5) with heads for threat (M2), site (M4) and trajectory (M6)**
+  - A transformer over 10 player tokens and the last 2-3 s of frames, trained on Kaggle's free GPU (the owner's
+    account, as for the corpus runs).
+  - Baselines: LightGBM for threat and site, constant velocity for trajectories.
+  - It ships only where it beats them on the test builds.
+- **P4e: ONNX export**
+  - Export of the shipped models.
+  - An inference path that needs neither LightGBM nor PyTorch on the server.
+
+### 34.3 Decisions
+- **Harness location:** it lives in `tracecore.models` (plan §6 said `ml/eval/`). The models and their training
+  code are there since P0.
+- **Targets:** ECE under 0.03 overall and under 0.05 on every map with 20,000+ test rows.
+- **Promotion gate:** a candidate replaces the production model only if it beats it on the test builds in its main
+  metric and does not raise ECE by more than 0.005. The registry records both.
+- **Split:** unchanged (game build: train below 14141, validation to 14164, test from 14165).
+
+### 34.4 Exit check (plan §11)
+Each shipped model beats its baseline on the time-based test, with ECE within target.
+
+
+---
+
+## Entry 035 — P4a end: evaluation harness, threat v3
+
+**Date:** 2026-12-29  **Type:** STAGE-END + CHANGE  **Phase:** P4a  **Branch:** `phase4-models`
+
+### 35.1 What was built
+- **`tracecore.models.evaluate`, the evaluation harness:**
+  - Probability metrics: log-loss, Brier, ECE, AUC and reliability bins.
+  - Event metrics: PR-AUC, base rate and precision at a fixed alert rate.
+  - Slices by map and by round phase.
+  - Alerts on every frame. An alert starts when the risk reaches a threshold and ends below 80% of it. Reported:
+    the share of deaths an alert came before (within 5 s), the lead time, alerts per round and false alerts per
+    round.
+  - A per-map calibration check against a simulated noise floor (35.4).
+  - The promotion gate and `models/registry.json`, which records each decision and names the production folder.
+    The API loads the model that the registry names.
+- **Threat v3 (`tracecore.models.threat`):**
+  - **Labels** come from exact event times on every frame, before the rows are thinned:
+    - `y`: dies within 5 s, the main head.
+    - `y2`: dies within 2 s.
+    - `dmg2`: loses 25+ health within 2 s, or dies. It is read from frame health, since the store has no
+      damage table.
+    - `amb`: dies within 5 s to an attacker the player did not have in view at any point in the last second (M3).
+  - **New features:**
+    - Aim angles: how far each enemy with a line has their crosshair off the player's chest, how many are within
+      10 degrees, and the player's own aim at them.
+    - The last seconds: enemy sight in the last second, seconds since an enemy last had a line, closing speed of
+      the nearest enemy, team and enemy deaths in the last 5 s, and health lost in 5 s.
+    - Enemies with a line holding a sniper rifle.
+  - **Compatibility:** the v2 features are reproduced exactly (checked against the cached v2 rows). Prediction
+    reads the columns the loaded model was trained on, so a v2 model still works.
+- **CLI:**
+  - `python -m tracecore.models threat train` trains the four heads with their baselines, then applies the gate
+    and records the result.
+  - `python -m tracecore.models threat dense` runs the every-frame alert evaluation of v2 against v3 and writes
+    `models/threat_v3/dense_eval.json`.
+
+### 35.2 Threat results (102 test maps, newest builds; rows at one frame a second)
+| Head | Base rate | Logistic | v2 risk re-fitted to the label | **v3** |
+|---|---|---|---|---|
+| dies within 5 s (PR-AUC) | 0.044 | 0.197 | 0.370 (v2 itself) | **0.385** |
+| dies within 2 s | 0.018 | 0.279 | 0.321 | **0.360** |
+| 25+ damage within 2 s | 0.027 | 0.305 | 0.341 | **0.395** |
+| ambush death within 5 s | 0.013 | 0.083 | 0.127 | **0.217** |
+
+- **Main head:**
+  - Log-loss 0.1219 against 0.1242, AUC 0.903 against 0.898, ECE 0.0009 against 0.0009.
+  - Precision of the top 5% of alerts 38.6% against 37.5%.
+  - No head gained from isotonic calibration on validation.
+- **Gate:** passed (PR-AUC better, ECE not worse). v3 is production, and v2 stays in the repo as the previous model.
+- **What the new features carry:** 26% of the main head's gain, and 46-49% of the gain of the 2 s heads. The
+  most useful are enemy sight in the last second, time since an enemy last had a line, and the enemy's aim
+  angle. The ambush head leans on distance, being flashed and time since sight.
+- **Every frame** (16.9 million player-frames, 14,126 deaths), at the risk that 5% of validation player-frames
+  reach:
+
+  | Model | Warned before | Median lead | Alerts per round | False alerts per round |
+  |---|---|---|---|---|
+  | v2 | 80.6% | 2.0 s | 27.9 | 19.8 |
+  | v3 | 80.8% | 1.9 s | 24.3 | 17.0 |
+
+  At the 15% ring threshold the replay uses, v3 is a little more cautious: it warns before 71.5% of deaths
+  (v2 72.5%), with 24.5 false alerts per round (v2 27.5).
+- **"Not seen coming":** 10.9% of test deaths had risk under 5% one second before (v2 11.3%), so the 11% in the
+  findings and the report stays.
+- **Cost:** a whole match scores in 1.4 s and a replay round in 0.14 s. The four heads take 18 MB on disk
+  (v2 3.7 MB); ONNX export in P4e.
+
+### 35.3 Win model: per-map calibration
+- The P3c issue (ECE 0.044-0.053 on Ancient, Anubis and Nuke) is sampling noise:
+  - Those maps have 191-238 test rounds, and every frame of a round shares one outcome.
+  - A perfectly calibrated model, simulated with outcomes drawn from its own last-frame chance, gets a median
+    ECE of 0.045-0.055 on them.
+  - Every map is at or below its median.
+- A per-map intercept fitted on half of the validation matches and scored on the other half makes
+  validation log-loss worse (0.4556 against 0.4510). The per-map biases do not even agree in sign between
+  validation and test (Ancient is -0.034 on validation and +0.042 on test).
+- **Decision:** no per-map correction. The check is saved in `models/winprob_v2/meta.json`
+  (`calibration_check`), and future win-model training records it.
+
+### 35.4 CHANGE to 34.3
+- The per-map target "ECE under 0.05 on every map with 20,000+ rows" is replaced. Each such map is now judged
+  against its noise floor: its ECE must be no higher than the 90th percentile of the simulated calibrated ECE.
+  A fixed 0.05 would fail a perfect model on maps with about 200 rounds.
+- The overall target (ECE under 0.03) is unchanged.
+
+### 35.5 Checked
+- Full suite: **561 passed** (8 new).
+  - `tests/test_evaluate.py` covers ECE and reliability, slices, alert hysteresis, deaths caught with lead time
+    and false alerts, the noise floor telling noise from a real bias, and the gate and registry.
+  - `tests/test_threat.py` covers the v3 labels on a hand-made round, aim and history features, saving and
+    reading a second head, and a v2-column model predicting on v3 rows.
+- Browser (test servers, Vitality-NaVi Nuke):
+  - The API reports the v3 model and its test PR-AUC.
+  - "Caught off guard" lists 16 of 158 deaths.
+  - The replay gets risk for every living player in every frame.
+
+### 35.6 Next
+- **P4b:** WPA with kills in the same half second split, highlights and mistakes, all feeding the match page,
+  findings and the AI report. The ambush and damage heads can then show in the death report.
+- **Still open from P3e:** the live report evaluation once Groq's daily quota is back, and the owner's blind read.

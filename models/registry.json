@@ -1,0 +1,33 @@
+{
+  "winprob": {
+    "production": "winprob_v2",
+    "history": [
+      {
+        "folder": "winprob_v2",
+        "id": "2.0.0-20261226T111004Z",
+        "at": "2026-12-26T11:10:04Z",
+        "promoted": true,
+        "reason": "P3c model (logbook entry 027), the first production model in the registry"
+      }
+    ]
+  },
+  "threat": {
+    "production": "threat_v3",
+    "history": [
+      {
+        "folder": "threat_v2",
+        "id": "2.0.0-20261226T112233Z",
+        "at": "2026-12-26T11:22:33Z",
+        "promoted": true,
+        "reason": "P3c model (logbook entry 027), the first production model in the registry"
+      },
+      {
+        "folder": "threat_v3",
+        "id": "3.0.0-20261228T182849Z",
+        "at": "2026-12-28T18:28:57Z",
+        "promoted": true,
+        "reason": "pr_auc 0.3853 vs 0.3700 (better); ECE 0.0009 vs 0.0009 (ok)"
+      }
+    ]
+  }
+}

@@ -78,11 +78,41 @@ def test_death_report_and_player_summary():
     assert T.death_report(risk.iloc[:0], tb['kills']).empty
 
 
+def test_v3_labels_from_exact_event_times():
+    tb = _tables()
+    f = T.player_features(tb, 'de_mirage', labels=True).set_index(['tick', 'slot'])
+    v = f.xs(5, level='slot')
+    k = (v.index - 1000) // STEP  # frame number = seconds
+    assert list(k[v.y == 1]) == [3, 4, 5, 6, 7]          # dies at 8 s: within 5 s from 3 s on
+    assert list(k[v.y2 == 1]) == [6, 7]
+    assert list(k[v.dmg2 == 1]) == [6, 7]                # 100 -> 0 health within 2 s
+    assert list(k[v.amb == 1]) == [3, 4, 5, 6, 7]        # slot 5 never had its killer in view
+    assert f.xs(0, level='slot')[list(T.HEADS)].sum().sum() == 0   # the killer is never at risk here
+
+
+def test_v3_aim_and_history_features():
+    tb = _tables()
+    f = T.player_features(tb, 'de_mirage').set_index(['tick', 'slot'])
+    killer, victim, mate = f.xs(0, level='slot'), f.xs(5, level='slot'), f.xs(1, level='slot')
+    # slot 0 looks along +x straight at slot 5 (1500 units away, chest 24 units below the eyes)
+    assert (victim.enemy_aim_err < 1.5).all() and (victim.enemy_aim_10 == 1).all()
+    before = killer.iloc[:8]  # slot 5 dies at 8 s; after that no enemy has a line to slot 0
+    assert (before.my_aim_err < 1.5).all() and (before.enemy_aim_err > 170).all() and (killer.enemy_aim_10 == 0).all()
+    assert killer.my_aim_err.iloc[8:].isna().all()
+    assert mate.enemy_aim_err.isna().all() and (mate.since_enemy_los == mate.clock_s).all()   # no enemy line
+    assert (killer.since_enemy_los.iloc[:8] == 0).all() and killer.since_enemy_los.iloc[-1] > 0
+    assert (victim.enemy_sniper_los == 0).all() and (victim.enemy_los_1s == 1).all()
+    after = f[(f.index.get_level_values('tick') >= 1000 + 8 * STEP)]
+    assert (after.xs(6, level='slot').mates_died_5s == 1).all() and (after.xs(0, level='slot').enemies_died_5s == 1).all()
+    assert set(T.FEATURES_V2) < set(T.FEATURES) and T.FEATURES[:len(T.FEATURES_V2)] == T.FEATURES_V2
+
+
 @pytest.mark.skipif(not HAVE_STORE, reason='Match14 store with visibility not available')
 def test_threat_on_a_real_match(tmp_path):
     tb = T.load_tables(MATCH)
-    f = T.add_labels(T.player_features(tb, 'de_mirage', every=5), tb['kills'])
-    assert 0.02 < f.y.mean() < 0.15
+    f = T.player_features(tb, 'de_mirage', every=5, labels=True)
+    assert 0.02 < f.y.mean() < 0.15 and f.y2.mean() < f.y.mean() and 0 < f.amb.mean() < f.y.mean()
+    assert (f.y == T.add_labels(f.drop(columns=list(T.HEADS)), tb['kills']).y).all()
     assert f.enemy_los.max() >= 1 and f.weapon_best.max() == 4 and f.hp.between(1, 100).all()
     # a tiny model trained on part of this match, to exercise fit / save / load / risk
     tr, va = f[f.round_num <= 12], f[f.round_num > 12]
@@ -94,4 +124,11 @@ def test_threat_on_a_real_match(tmp_path):
     r = T.match_risk(tb, 'de_mirage', model, every=5)
     d = T.death_report(r, tb['kills'])
     assert len(d) > 50 and d.risk_before.between(0, 1).all()
+    # a second head saved next to the main one; a model trained on the v2 columns still predicts on v3 rows
+    T.save(booster, None, {'version': 'test'}, out=tmp_path, heads={'amb': T.fit(tr, va, label='amb')})
+    T.load_heads.cache_clear()
+    assert set(T.predict_heads(f.head(50), tmp_path)) == {'amb'}
+    old = T.fit(tr, va, features=T.FEATURES_V2)
+    assert old.feature_name() == T.FEATURES_V2 and len(T.predict(f.head(50), (old, None, {}))) == 50
     T.load.cache_clear()
+    T.load_heads.cache_clear()
