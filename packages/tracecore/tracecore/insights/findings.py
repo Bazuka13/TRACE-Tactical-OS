@@ -52,6 +52,9 @@ class _Ctx:
         self.swings = data.get('swings')
         self.series = data.get('series')
         self.deaths = data.get('deaths')
+        self.impact = data.get('impact')            # tracecore.models.wpa: per player wpa and impact
+        self.mistakes = data.get('mistakes')        # tracecore.insights.moments
+        self.highlights = data.get('highlights')
         names = list(data.get('team_names') or [])
         self.team_name = {int(t): (str(r.team_name) if pd.notna(r.team_name) and str(r.team_name) else
                                    (names[int(t)] if int(t) < len(names) and names[int(t)] else 'Team %s' % 'AB'[int(t)]))
@@ -247,7 +250,10 @@ def utility(c):
 
 
 def wpa(c):
-    """Win probability added by each player's kills (from the kill swings): their side's gain per kill."""
+    """Win probability added per player: the full WPA (every kill, death, assist, damage, plant and defuse) when the
+    match has it, else the gain from each player's kills (the kill swings)."""
+    if c.impact is not None and len(c.impact):
+        return {int(x.slot): float(x.wpa) for x in c.impact.itertuples() if int(x.slot) in c.pteam}
     s = c.swings
     if s is None or len(s) == 0:
         return {}
@@ -276,7 +282,12 @@ def players(c):
     facts = {'kills': int(star.kills), 'deaths': int(star.deaths), 'adr': int(round(star.adr)), 'kast_pct': int(round(star.kast_pct))}
     if gain:
         pts = int(round(100 * star.wpa))
-        text += '; their kills added %d percentage points of win probability' % pts
+        if c.impact is not None and len(c.impact):
+            imp = round(float(c.impact.set_index('slot').impact.get(int(star.slot), 0.0)), 1)
+            text += '; their play added %d percentage points of round win chance over the match (impact %s per round)' % (pts, imp)
+            facts['impact_per_round'] = imp
+        else:
+            text += '; their kills added %d percentage points of win probability' % pts
         facts['win_probability_added_pts'] = pts
     out.append(Finding('star', 'player', 'Player of the match', text + '.', 0.85, team_id=int(star.team_id), slot=int(star.slot),
                        facts=facts))
@@ -387,14 +398,56 @@ def off_guard(c):
     return out
 
 
-RULES = (result, side_split, openings, pistols, economy, bomb, trades, streak, utility, players, swings, thrown, off_guard)
+MISTAKE_PATTERN = {  # (how many times a player must do it, the sentence)
+    'isolated_death': (3, '%s died alone, far from every teammate and not traded, %d times'),
+    'trade_missed': (3, '%s had a clear line to a teammate\'s killer within 3 s and did not trade %d times'),
+    'died_with_utility': (3, '%s died in lost rounds with 2 or more grenades unused %d times'),
+}
+COSTLY = 0.15   # a single mistake that took this much round win chance is worth a look on its own
+
+
+def mistakes(c):
+    """Mistakes a coach should review (tracecore.insights.moments): the costliest single ones per team, and a
+    player making the same one again and again. Rounds lost from a lead are the thrown_rounds rule."""
+    m = c.mistakes
+    if m is None or not len(m):
+        return []
+    m = m[m.kind != 'lost_from_lead'].dropna(subset=['slot']).copy()
+    m['team'] = m.slot.astype(int).map(c.pteam)
+    out = []
+    for team, g in m.groupby('team'):
+        top = g[g.cost >= COSTLY].sort_values('cost', ascending=False).head(3)
+        if not len(top):
+            continue
+        items = ['%s in round %d (%d points)' % (x.text, int(x.round_num), _pct(x.cost, 1)) for x in top.itertuples()]
+        worst = top.iloc[0]
+        out.append(Finding('costly_mistakes', 'team', 'Costliest mistakes', 'Mistakes that cost %s the most round win chance: %s.' % (
+            c.tn(team), '; '.join(items)), min(0.55, 0.3 + float(top.cost.sum()) / 2), team_id=int(team), slot=int(worst.slot),
+            facts={'mistakes': int(len(top)), 'worst_cost_pts': _pct(worst.cost, 1), 'worst_round': int(worst.round_num)},
+            rounds=sorted(set(top.round_num.astype(int))), moment={'round': int(worst.round_num), 't': round(max(0.0, float(worst.t) - 4), 2)}))
+    patterns = []
+    for (slot, kind), g in m.groupby(['slot', 'kind']):
+        need, sentence = MISTAKE_PATTERN.get(kind, (None, None))
+        if need is None or len(g) < need:
+            continue
+        s = int(slot)
+        rounds = sorted(set(g.round_num.astype(int)))
+        patterns.append(Finding('mistake_pattern', 'player', 'Repeated mistake', (sentence % (c.pname.get(s, '?'), len(g))) +
+                                ' (rounds %s).' % ', '.join(map(str, rounds)), min(0.5, 0.25 + 0.05 * len(g)), team_id=c.pteam.get(s), slot=s,
+                                facts={'kind': kind, 'times': int(len(g)), 'cost_pts': _pct(g.cost.sum(), 1)}, rounds=rounds,
+                                moment={'round': rounds[0], 't': round(max(0.0, float(g.sort_values('round_num').t.iloc[0]) - 4), 2)}))
+    return out + sorted(patterns, key=lambda f: -f.importance)[:2]
+
+
+RULES = (result, side_split, openings, pistols, economy, bomb, trades, streak, utility, players, swings, thrown, off_guard, mistakes)
 
 
 def match_findings(data):
     """All findings for one match, most important first.
 
     data: map_name, team_names, players, rounds, teams (analytics tables), and optionally player_rounds,
-    swings (winprob.kill_swings), series (winprob.match_series) and deaths (threat.death_report)."""
+    swings (wpa.swings), series (winprob.match_series), impact (wpa players), highlights and mistakes
+    (insights.moments, with their text) and deaths (threat.death_report)."""
     c = _Ctx(data)
     out = []
     for rule in RULES:

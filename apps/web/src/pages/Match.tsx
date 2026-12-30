@@ -11,6 +11,7 @@ import { MatchWinChart, useWinProb } from '../components/WinProbChart';
 import { ThreatPanel } from '../components/ThreatPanel';
 import { ReportCard } from '../components/ReportCard';
 import { SummaryCard } from '../components/SummaryCard';
+import { MomentsPanel, useImpact } from '../components/MomentsPanel';
 
 const TABS = [
   { id: 'overview', label: 'Overview' },
@@ -121,7 +122,7 @@ export function MatchPage() {
             <Loading what="stats" />
           ) : stats.data ? (
             current === 'players' ? (
-              <PlayersTable stats={stats.data} teams={m.teams} />
+              <PlayersTable matchId={id} stats={stats.data} teams={m.teams} />
             ) : current === 'rounds' ? (
               <RoundsTable stats={stats.data} teams={m.teams} names={nameOf(stats.data.players)} onOpen={openRound} />
             ) : (
@@ -155,6 +156,9 @@ function Overview({
   const byTeam = [0, 1].map((t) => stats.teams_stats.find((x) => x.team_id === t));
   const top = [...stats.players].sort((a, b) => b.adr - a.adr).slice(0, 3);
   const wp = useWinProb(matchId);
+  const impact = useImpact(matchId).data;
+  const topImpact = impact ? impact.players.slice(0, 3) : [];
+  const statOf = new Map(stats.players.map((p) => [p.slot, p]));
   const roundOf = new Map(stats.rounds.map((r) => [r.round_num, r]));
   const names = nameOf(stats.players);
   return (
@@ -208,6 +212,7 @@ function Overview({
           </div>
         </div>
       ) : null}
+      <MomentsPanel matchId={matchId} onOpen={(rn, at) => onRound(rn, at)} />
       <ThreatPanel
         matchId={matchId}
         name={(s) => names(s)}
@@ -222,19 +227,45 @@ function Overview({
       <div className="grid two">
         {byTeam.map((t, i) => (t ? <TeamCard key={i} t={t} name={teams[i] ?? `Team ${i + 1}`} /> : null))}
       </div>
-      <div className="card">
-        <h3>Top performers (ADR)</h3>
-        <div className="grid cards">
-          {top.map((p) => (
-            <div key={p.slot} className="stat">
-              <span className="v">{fmt(p.adr, 1)}</span>
-              <span className="l">
-                {p.name} · {p.kills}-{p.deaths} · KAST {fmt(p.kast_pct, 0)}%
-              </span>
-            </div>
-          ))}
+      {topImpact.length ? (
+        <div className="card">
+          <h3>Top performers (impact)</h3>
+          <div className="grid cards">
+            {topImpact.map((p) => {
+              const s = statOf.get(p.slot);
+              return (
+                <div key={p.slot} className="stat">
+                  <span className="v">
+                    {p.impact > 0 ? '+' : ''}
+                    {fmt(p.impact, 1)}
+                  </span>
+                  <span className="l">
+                    {p.name}
+                    {s ? ` · ${s.kills}-${s.deaths} · ADR ${fmt(s.adr, 0)}` : ''}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+          <p className="faint" style={{ margin: '6px 0 0' }}>
+            Impact: points of round win chance a player added per round, from the win model (kills, deaths, damage, plants and defuses).
+          </p>
         </div>
-      </div>
+      ) : (
+        <div className="card">
+          <h3>Top performers (ADR)</h3>
+          <div className="grid cards">
+            {top.map((p) => (
+              <div key={p.slot} className="stat">
+                <span className="v">{fmt(p.adr, 1)}</span>
+                <span className="l">
+                  {p.name} · {p.kills}-{p.deaths} · KAST {fmt(p.kast_pct, 0)}%
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </>
   );
 }
@@ -267,6 +298,7 @@ function TeamCard({ t, name }: { t: TeamStats; name: string }) {
 
 // ---- players ------------------------------------------------------------------------------------
 type Col = { key: keyof PlayerStats; label: string; title?: string; digits?: number };
+const IMPACT_COL: Col = { key: 'impact', label: 'Impact', title: 'round win chance added per round, in points (WPA)', digits: 1 };
 const COLS: Col[] = [
   { key: 'kills', label: 'K' },
   { key: 'deaths', label: 'D' },
@@ -288,23 +320,26 @@ const COLS: Col[] = [
   { key: 'utility_damage', label: 'Util dmg', digits: 0 },
 ];
 
-function PlayersTable({ stats, teams }: { stats: MatchStats; teams: (string | null)[] }) {
-  const [sort, setSort] = useState<keyof PlayerStats>('adr');
-  const groups = useMemo(
-    () =>
-      [0, 1].map((t) => ({
-        team: t,
-        rows: stats.players.filter((p) => p.team_id === t).sort((a, b) => Number(b[sort]) - Number(a[sort])),
-      })),
-    [stats, sort],
-  );
+function PlayersTable({ matchId, stats, teams }: { matchId: string; stats: MatchStats; teams: (string | null)[] }) {
+  const impact = useImpact(matchId).data;
+  const [chosen, setSort] = useState<keyof PlayerStats | null>(null);
+  const sort = chosen ?? (impact ? 'impact' : 'adr');
+  const cols = impact ? [IMPACT_COL, ...COLS] : COLS;
+  const groups = useMemo(() => {
+    const imp = new Map((impact?.players ?? []).map((p) => [p.slot, p.impact]));
+    const players = stats.players.map((p) => (imp.has(p.slot) ? { ...p, impact: imp.get(p.slot)! } : p));
+    return [0, 1].map((t) => ({
+      team: t,
+      rows: players.filter((p) => p.team_id === t).sort((a, b) => Number(b[sort] ?? 0) - Number(a[sort] ?? 0)),
+    }));
+  }, [stats, sort, impact]);
   return (
     <div className="card flush" style={{ overflowX: 'auto' }}>
       <table>
         <thead>
           <tr>
             <th>Player</th>
-            {COLS.map((c) => (
+            {cols.map((c) => (
               <th key={String(c.key)} title={c.title} className={`sortable ${sort === c.key ? 'sorted' : ''}`} onClick={() => setSort(c.key)}>
                 {c.label}
                 {sort === c.key ? ' ↓' : ''}
@@ -315,18 +350,20 @@ function PlayersTable({ stats, teams }: { stats: MatchStats; teams: (string | nu
         <tbody>
           {groups.map((g) => [
             <tr key={`h${g.team}`} className="team-head">
-              <td colSpan={COLS.length + 1}>{teams[g.team] ?? `Team ${g.team + 1}`}</td>
+              <td colSpan={cols.length + 1}>{teams[g.team] ?? `Team ${g.team + 1}`}</td>
             </tr>,
             ...g.rows.map((p) => (
               <tr key={p.slot}>
                 <td>{p.name}</td>
-                {COLS.map((c) => (
+                {cols.map((c) => (
                   <td key={String(c.key)} className={c.key === 'kd_diff' ? (p.kd_diff > 0 ? 'ct' : p.kd_diff < 0 ? 't' : '') : ''}>
                     {c.key === 'clutches_won'
                       ? `${p.clutches_won}/${p.clutches}`
-                      : c.key === 'kd_diff' && p.kd_diff > 0
-                        ? `+${p.kd_diff}`
-                        : fmt(Number(p[c.key]), c.digits ?? 0)}
+                      : (c.key === 'kd_diff' || c.key === 'impact') && Number(p[c.key]) > 0
+                        ? `+${fmt(Number(p[c.key]), c.digits ?? 0)}`
+                        : p[c.key] == null
+                          ? '—'
+                          : fmt(Number(p[c.key]), c.digits ?? 0)}
                   </td>
                 ))}
               </tr>

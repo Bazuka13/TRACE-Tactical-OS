@@ -51,7 +51,8 @@ SYSTEM = """You are TRACE's match analyst. You write the post-match report for a
 
 The first message has the match: the score, who won each round, each team's and each player's stats, and the \
 findings TRACE computed from the demo. Tools read more: any round in detail, the biggest win-probability swings, the \
-threat model's report on deaths, and (when available) the teams' past matches. Call a tool only when it adds \
+match's highlights and costliest mistakes, the threat model's report on deaths, and (when available) the teams' past \
+matches. Call a tool only when it adds \
 something the first message does not have; you can call several at once.
 
 Rules:
@@ -65,7 +66,9 @@ Write no other bracketed tags.
 - Say only what the data shows. Do not guess causes or habits it does not show (such as over-extension or poor \
 positioning); where the data shows a problem but not its cause, say what to review in the replay.
 - A death "not seen coming" is one where the threat model put the risk under 5% one second before: a moment to review, \
-not proof of a mistake.
+not proof of a mistake. The same holds for TRACE's mistakes (died alone, trade not taken, grenades unused): flagged \
+for review, not proven errors.
+- Impact is the round win chance a player added per round in this match; it describes this match only.
 - Call a tool only with the arguments it lists.
 - Name only players, teams, places and rounds that appear in the data.
 - Plain, direct English for a coach. No hype, no emojis, no tables.
@@ -129,6 +132,8 @@ class MatchTools:
         self.findings = findings
         self.history = history
         self.gain = F.wpa(self.c)
+        imp = self.c.impact
+        self.impact = {} if imp is None or not len(imp) else {int(x.slot): round(float(x.impact), 1) for x in imp.itertuples()}
         self.n_rounds = int(self.c.rounds.round_num.max()) if len(self.c.rounds) else 0
 
     # ---- lookups -----------------------------------------------------------------------------------
@@ -208,7 +213,11 @@ class MatchTools:
         if d is not None:
             out.append('A death not seen coming: the threat model put the risk under %d%% one second before (%d%% of deaths in '
                        'a typical pro match).' % (int(SURPRISE * 100), SURPRISE_TYPICAL_PCT))
-        out.append('\nPlayer stats (win probability added: percentage points, summed over the player\'s kills):')
+        if self.impact:
+            out.append('\nPlayer stats (impact: percentage points of round win chance the player added per round, from every '
+                       'kill, death, assist, damage, plant and defuse; win probability added: the same summed over the match):')
+        else:
+            out.append('\nPlayer stats (win probability added: percentage points, summed over the player\'s kills):')
         for t in (0, 1):
             for _, x in p[p.team_id == t].sort_values('kills', ascending=False).iterrows():
                 parts = ['%d kills' % _z(x.kills), '%d deaths' % _z(x.deaths), '%d assists' % _z(x.assists),
@@ -223,6 +232,8 @@ class MatchTools:
                     parts.append('clutches won %d of %d' % (_z(x.clutches_won), _z(x.clutches)))
                 if d is not None:
                     parts.append('%d deaths not seen coming' % unseen.get(int(x.slot), 0))
+                if self.impact:
+                    parts.append('impact %s' % self.impact.get(int(x.slot), 0.0))
                 if self.gain:
                     parts.append('win probability added %d' % int(round(self.gain.get(int(x.slot), 0.0) * 100)))
                 out.append('- %s (%s): %s.' % (c.pname[int(x.slot)], c.tn(t), ', '.join(parts)))
@@ -240,6 +251,10 @@ class MatchTools:
                {'limit': {'type': 'integer', 'description': 'how many, at most 10'}}),
             fn('threat_report', 'The threat model on deaths: per player average risk one second before dying, and the deaths least seen coming.', {}),
         ]
+        if self._has(self.c.highlights) or self._has(self.c.mistakes):
+            out.append(fn('moments', "The match's highlights (multi-kills, clutches, rare kills, close defuses) and costliest mistakes "
+                          '(died alone, trade not taken, grenades unused, round lost from a lead), each with its round and the '
+                          'change in round win chance.', {'player': {'type': 'string', 'description': 'optional: only this player'}}))
         if self.history:
             out.append(fn('team_history', "A team's record and tendencies in past matches (this organisation's matches, or the pro corpus).",
                           {'team': {'type': 'string'}, 'map': {'type': 'string', 'description': 'optional, e.g. de_mirage'},
@@ -249,7 +264,7 @@ class MatchTools:
     def call(self, name, args):
         """Run one tool. Bad arguments give {'error': ...} so the model can correct itself."""
         fn = {'team_stats': self.team_stats, 'player_stats': self.player_stats, 'round_detail': self.round_detail,
-              'biggest_swings': self.biggest_swings, 'threat_report': self.threat_report,
+              'biggest_swings': self.biggest_swings, 'threat_report': self.threat_report, 'moments': self.moments,
               'team_history': self.team_history if self.history else None}.get(name)
         if fn is None:
             return {'error': 'unknown tool %s' % name}
@@ -289,6 +304,8 @@ class MatchTools:
                'multi_kill_rounds': multi, 'clutches': {'played': _int(x.clutches), 'won': _int(x.clutches_won)}}
         if self.gain:
             out['win_probability_added_pct_points'] = int(round(self.gain.get(s, 0.0) * 100))
+        if self.impact:
+            out['impact_per_round'] = self.impact.get(s, 0.0)
         return out
 
     def round_detail(self, round):
@@ -344,6 +361,25 @@ class MatchTools:
                         'their_win_chance_before_pct': _pct(before), 'after_pct': _pct(after),
                         'round_won_by': None if won is None or pd.isna(won) else self.c.tn(won)})
         return {'swings': out}
+
+    @staticmethod
+    def _has(df):
+        return df is not None and len(df) > 0
+
+    def moments(self, player=None):
+        h, m = self.c.highlights, self.c.mistakes
+        if not self._has(h) and not self._has(m):
+            return {'highlights': [], 'mistakes': [], 'note': 'no win-probability model for this match'}
+        s = None if not player else self._player(player)
+        pick = lambda d: d if s is None else d[d.slot == s]  # noqa: E731
+        out = {'highlights': [], 'mistakes': []}
+        if self._has(h):
+            out['highlights'] = [{'round': int(x.round_num), 'player': self._name(x.slot), 'what': x.text,
+                                  'win_chance_change_pct_points': _pct(x.swing)} for x in pick(h).head(8).itertuples()]
+        if self._has(m):
+            out['mistakes'] = [{'round': int(x.round_num), 'player': None if pd.isna(x.slot) else self._name(x.slot), 'what': x.text,
+                                'win_chance_lost_pct_points': _pct(x.cost)} for x in pick(m).head(8).itertuples()]
+        return out
 
     def threat_report(self):
         d = self.c.deaths

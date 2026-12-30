@@ -187,9 +187,9 @@ needs no model at all and must be exact.
 | M5 | **TRACE-ST (core deep model)** | Multi-task: M2, M4, M6 + kill-in-horizon | Transformer over 10 player tokens × last 2–3 s of frames, plus map-context embedding (radar CNN features + visibility), heads per task | Per-head metrics vs GBDT baselines | Shared backbone for live and batch |
 | M6 | **Trajectory forecast** | Each player's position 1/2/3 s ahead | M5 head (multi-modal, a few modes) → constant-velocity baseline | ADE/FDE in game units, miss rate | "Ghost paths" on radar, rotation detection |
 | M7 | **Role detection** | AWPer / entry / lurker / anchor / rotator / support | Clustering on per-player spatial + event profiles (with optional label refinement) | Agreement with known roles | Player cards, scouting |
-| M8 | **Impact rating (WPA)** | Win-probability added by each kill, death, trade, plant, utility | Derived from M1 (no extra model) | Correlation with round outcomes, stability | Player rating, MVP, highlight ranking |
+| M8 | **Impact rating (WPA)** | Win-probability added by each kill, death, trade, plant, utility | Derived from M1 (no extra model) | Correlation with round outcomes, stability | Per-match impact, MVP, highlight ranking (P4b: not yet a cross-match rating; less stable than KPR, see LOGBOOK 037) |
 | M9 | **Moment / highlight scoring** | Ranks moments by WP swing, clutch state, multi-kills, rarity | Rule + model blend on M1/M8 outputs | Human rating of top-N | Broadcast callouts, auto clip list |
-| M10 | **Mistake detection** | Untraded deaths, isolated pushes, dying with utility unused, poor spacing, overpeeks | Rules on analytics + M2 counterfactuals | Coach review precision | Player dashboard, coach report |
+| M10 | **Mistake detection** | Isolated deaths, trades not taken, dying with utility unused, rounds lost from a lead (P4b); poor spacing, overpeeks later | Rules on analytics + M2 counterfactuals | Coach review precision | Player dashboard, coach report |
 
 **Why deep learning here:** threat, trajectory and site prediction are inherently
 about *interactions between 10 players over time*. A set/sequence model sees that

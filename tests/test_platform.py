@@ -139,6 +139,18 @@ def test_real_demo_ingest_end_to_end(monkeypatch):
         r1 = w['rounds']['1']
         assert len(r1['t']) == len(r1['p']) > 20 and all(0 <= p <= 1 for p in r1['p'])
         assert w['swings'] and len(w['top_swings']) <= 10 and w['model']['version'] == winprob.model_id(winprob.load())
+        # win probability added: per player impact and the parts of every round; highlights and mistakes
+        im = c.get('/api/v1/matches/%s/impact' % r['match_id'])
+        assert im.status_code == 200, im.text
+        im = im.json()
+        assert len(im['players']) == 10 and all(p['name'] and 'impact' in p for p in im['players'])
+        assert {x['round_num'] for x in im['rounds']} == set(range(1, 18))
+        assert [p['impact'] for p in im['players']] == sorted((p['impact'] for p in im['players']), reverse=True)
+        mo = c.get('/api/v1/matches/%s/moments' % r['match_id'])
+        assert mo.status_code == 200, mo.text
+        mo = mo.json()
+        assert 1 <= len(mo['highlights']) <= 10 and all(h['text'] and 1 <= h['round_num'] <= 17 for h in mo['highlights'])
+        assert mo['mistakes'] and all(x['text'] and x['cost'] >= 0.03 for x in mo['mistakes'])
     # the written summary: headline with the score, key points linked to rounds, every finding behind it
     sm = c.get('/api/v1/matches/%s/summary' % r['match_id'])
     assert sm.status_code == 200, sm.text

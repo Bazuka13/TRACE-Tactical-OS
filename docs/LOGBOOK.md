@@ -56,6 +56,8 @@ It lets us compare what we first thought against where we are now.
 | 033 | 2026-12-28 | P3e | ISSUE + CHANGE | Groq evaluation: reports passed the number check but held 1-3 errors each; facts per team and player, ownership check, sentence drop, opt-in fact check; 6/6 from the model at 0.8 errors a report, 14 s, 2.2 requests |
 | 034 | 2026-12-28 | P4 | STAGE-START + DECISION | Models v2 in 5 sub-stages: evaluation harness and dense threat labels, WPA/highlights/mistakes, roles, TRACE-ST on Kaggle GPU, ONNX; P3e merged as PR #9 |
 | 035 | 2026-12-29 | P4a | STAGE-END + CHANGE | Evaluation harness and registry; threat v3 (4 heads, aim and history features) promoted, PR-AUC 0.385 vs 0.370, ambush 0.217 vs 0.127; win per-map ECE is sampling noise; target changed to a noise floor |
+| 036 | 2026-12-29 | P4b | STAGE-START + DECISION + ISSUE | WPA with exact per-event credit, impact rating, highlights, mistakes; P4a merged as PR #10; correction: the store does have a damage table |
+| 037 | 2026-12-30 | P4b | STAGE-END + CHANGE + ISSUE | WPA with exact per-event credit, impact, highlights and mistakes on the API, match page, findings and AI report; impact fails both rating checks (less stable than KPR, no better than K-D on outcomes): kept as a per-match description |
 
 ---
 
@@ -2110,3 +2112,170 @@ Each shipped model beats its baseline on the time-based test, with ECE within ta
 - **P4b:** WPA with kills in the same half second split, highlights and mistakes, all feeding the match page,
   findings and the AI report. The ambush and damage heads can then show in the death report.
 - **Still open from P3e:** the live report evaluation once Groq's daily quota is back, and the owner's blind read.
+
+
+---
+
+## Entry 036 — P4b start: WPA, highlights, mistakes
+
+**Date:** 2026-12-29  **Type:** STAGE-START + DECISION + ISSUE  **Phase:** P4b  **Branch:** `phase4b-wpa`
+
+P4a was merged into master as PR #10: a local merge as Bazuka13, then a push. GitHub CI did not run (the account
+is still locked for billing). The workflow's own steps were run on a clean clone of the branch instead and all
+passed: tests (70 passed, 20 skipped without demo data), the API import, and the web build on Node 22.
+
+### 36.1 ISSUE: correction to entry 035
+Entry 035 says the store has no damage table. That is wrong: every store has `damage.parquet` (attacker,
+victim, weapon, hit group, health and armour damage, `health_after`), and the exact analytics already use it.
+The `dmg2` threat label read from frame health is still correct, because frame health includes every kind of
+damage (falls and the bomb too). This stage uses the damage table for WPA.
+
+### 36.2 Plan
+- **M8 WPA and impact, in `tracecore.models.wpa`:**
+  - Every kill, damage hit, plant, defuse and explosion gets the change it made to the round win chance. The
+    win model scores the state just before the event and the same state with the event applied: the victim
+    removed, or the health lowered.
+  - Events within the same frame gap (about 0.1 s) are applied one after another, so two kills in the same half
+    second each get their own change. This fixes the P3c limit.
+  - When a side has nobody left, or after a defuse or explosion, the chance is the round's result.
+  - **Credit:**
+    - A kill: the change in the killer's team's chance goes 75% to the killer and 25% to the assister when there
+      is one (100% to the killer otherwise). The victim takes the change in their own team's chance.
+    - Damage goes to the attacker, a plant to the planter and a defuse to the defuser.
+    - What no event explains (time passing, movement, the round end) stays with the team as "other".
+  - **Impact:** a player's WPA per round, in percentage points of round win chance.
+- **M9 highlights, in `tracecore.insights.moments`:** moments scored by WPA, clutches won, quick multi-kills and
+  rare kills (no-scope, wallbang, through smoke, while blind, in the air, collateral, knife or zeus, ace), plus
+  close defuses.
+- **M10 mistakes, in the same module:** rules whose cost is the WPA lost:
+  - isolated deaths (no living teammate within 1,000 units, not traded), with the threat model's risk for the
+    same spot with a teammate close as a counterfactual;
+  - untraded deaths;
+  - deaths with 2+ grenades unused;
+  - rounds lost from 85%+ ("thrown").
+- **Platform:**
+  - The swings in the API, the match page and the findings come from WPA.
+  - New endpoints serve impact, highlights and mistakes.
+  - The match page shows an impact column, highlights and mistakes.
+  - The findings and the AI report get impact lines and a moments tool.
+
+### 36.3 Evaluation (plan §5.2)
+- **WPA:**
+  - Every kill's change agrees with the old swing when the kill is alone in its half second.
+  - Kills in the same half second add up to the combined swing.
+  - Correlation with round outcomes at the team-match level, compared with kills minus deaths.
+  - Split-half stability of impact for corpus players with 6+ maps, compared with kills per round and ADR.
+- **Highlights and mistakes:** the plan's measure is human rating. For that, rating sheets go to the owner. On
+  the corpus: how often each rule fires, its average cost, and whether isolated deaths cost more than other
+  deaths.
+
+### 36.4 Exit check
+- Impact is more stable than kills per round and tracks round outcomes better than kills minus deaths.
+- Every per-event change is exact (tested on hand-made rounds).
+- The match page shows impact, highlights and mistakes for an uploaded demo.
+
+
+## Entry 037 — P4b complete: WPA, highlights, mistakes
+
+**Date:** 2026-12-30 · **Phase:** P4b · **Type:** STAGE-END + CHANGE + ISSUE
+
+### 37.1 What was built
+- **`tracecore.models.wpa`:** credit for every event as planned in 36.2:
+  - The win model's frame features were split into `frame_state` and `team_block`. They reproduce the cached
+    winprob_v2 rows exactly.
+  - Events in the same frame gap are applied in order.
+  - Fall and world damage have no attacker. It is scored, but no player gets the credit.
+- **`tracecore.insights.moments`:**
+  - Highlights: multi-kills and big single kills, rare tags, clutches won, close defuses. At most 2 per round,
+    top 10.
+  - Mistakes: costed by the win chance lost; one-line texts for each.
+- **API:**
+  - `GET /matches/{id}/impact` and `GET /matches/{id}/moments`.
+  - The swings in `/winprob`, the findings and the report now come from WPA.
+  - The replay tables include damage.
+- **Match page:**
+  - Highlights and Costliest mistakes cards; a click opens the replay just before the moment.
+  - Top performers by impact.
+  - An Impact column in Players, the default sort.
+- **Findings:**
+  - The player of the match gives impact.
+  - New `costly_mistakes` rule (per team, single mistakes costing 15+ points).
+  - New `mistake_pattern` rule (a player doing the same one 3+ times).
+- **AI report:**
+  - Impact in each player's facts line and in `player_stats`.
+  - A `moments` tool.
+  - The prompt says that mistakes are moments to review, and that impact describes this match only.
+- **CLI:** `python -m tracecore.models wpa evaluate` and `wpa moments`.
+
+### 37.2 CHANGE to 36.2
+- **"Untraded deaths" was replaced by "trade not taken":**
+  - A teammate had a clear line (line-of-sight bitmask) to the killer within 3 s and did not trade.
+  - The old rule flagged 41-45 deaths a match; about half of all pro deaths are untraded.
+- **Grenades unused:**
+  - Counts only in rounds the team lost.
+  - Decoys are not counted.
+- **Lost from a lead:**
+  - Also needs the team to have gained 20+ points within the round.
+  - Without this, a full buy that loses to an eco counted as a throw (Match07 round 1, which started at 98%).
+- **Clutches:**
+  - A clutch winner's kills from the clutch start count only for the clutch.
+  - Found in the browser: on Vitality vs NaVi round 20, one kill had been in both a 2K and the 1v1.
+
+### 37.3 Results (465 maps, `data/model_data/wpa_eval.json`, `moments_eval.json`)
+- **Exact per-event changes:**
+  - A kill alone in its half second matches the old 0.5 s series swing: correlation 0.941, median difference
+    0.0025.
+  - Of 1,071 kill pairs under half a second apart, the old series gave both the same swing 50% of the time; WPA
+    7.6%.
+  - The hand-made rounds in `tests/test_wpa.py` check every change.
+- **Stability:**
+  - Measured over 200 random split halves of 166 players with 6+ maps (Spearman).
+  - Impact 0.29 (90% of splits 0.20-0.38). KPR 0.43, ADR 0.43, K-D per round 0.40, KAST 0.16.
+  - KPR beat impact in every one of the 200 splits.
+  - By part: kills 0.45, damage 0.55, plants and defuses 0.36, deaths 0.17.
+- **Outcomes:**
+  - Team-map Pearson with round-win share: impact 0.927, K-D 0.937, ADR 0.846.
+  - Paired bootstrap over maps, impact minus K-D: -0.010 (95% CI -0.024 to 0.003).
+- **Moments per map:**
+  - Highlights (top 10): 7.1 multi-kills, 1.7 clutches, 1.2 single kills, 0.02 close defuses.
+  - Mistakes: 19.4 isolated deaths, 18.8 trades not taken, 18.1 deaths with grenades unused, 1.9 rounds lost from
+    a lead.
+  - Mean cost about 18-19 points for each per-death kind.
+- **Isolated deaths:**
+  - Isolated deaths that cost 3+ points cost 18.6 on average; other deaths above the same bar cost 18.5 (9,005
+    against 39,602).
+- **Speed:** WPA for a map takes about 1 s; moments 0.6 s, or 2 s with the threat counterfactual.
+
+### 37.4 ISSUE: exit check
+- **Passed:**
+  - Exact per-event changes.
+  - The match page shows impact, highlights and mistakes for an uploaded demo (checked in the browser on Vitality
+    vs NaVi).
+- **Failed:**
+  - "Impact more stable than KPR".
+  - "Tracks outcomes better than K-D".
+- **Decision:**
+  - Impact stays as a description of one match: who added the round win chance, exact for that match. It is not
+    presented or used as a cross-match player rating, and scouting keeps the box-score stats.
+  - I did not search for an impact variant that passes (that would be tuning on the test). The parts show where
+    the noise is: the death share and the rare large events.
+  - A context-neutral rating (in the spirit of EPA vs WPA) is a candidate for P4c or later, with its own
+    pre-set check.
+- **Second failure:** isolated deaths are not costlier than other deaths. Being alone, as the rule defines it,
+  does not show up in win chance, and the mistake rules fire often (about 56 a map). So the mistakes are
+  described as moments to review, not proven errors.
+- **Human rating:** sheets for 4 test maps are in `data/model_data/rating_*.csv` (rate 1-5 with a comment). The
+  plan's real measure for M9 and M10 is the owner's rating; rule thresholds are tuned only after it.
+
+### 37.5 Checked
+- 575 tests pass, including new ones:
+  - `test_wpa`: hand-made rounds; fall damage; real match.
+  - `test_moments`: multi-kills and rare kills; clutch with an earlier kill; the mistake rules; lead lost.
+  - Findings and report tests with WPA on Match14.
+  - The platform test now covers `/impact` and `/moments`.
+- Web type check and build pass.
+
+### 37.6 Next
+- Owner: rate the sheets.
+- P4c roles (M7).
+

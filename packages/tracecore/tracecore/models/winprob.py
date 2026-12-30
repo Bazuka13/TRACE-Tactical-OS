@@ -54,25 +54,39 @@ def _frames_wide(frames):
     }
 
 
-def frame_features(tables, map_name):
-    """One row per frame: round_num, tick, the FEATURES and y (1 = T won the round)."""
+TEAM_FEATURES = ['t_alive', 'ct_alive', 'alive_diff', 't_hp', 'ct_hp', 't_armor', 'ct_armor', 't_helmets', 'ct_helmets',
+                 't_equip', 'ct_equip', 'equip_share', 'ct_kits', 'bomb_dist_t', 'bomb_dist_ct']
+
+
+def team_block(alive, side, hp, armor, helmet, kit, equip, bomb_d):
+    """The features that depend on who is alive and in what state, from (frames, 10) arrays. bomb_d is each
+    player's distance to the planted bomb (NaN before the plant)."""
+    t_m, ct_m = alive & (side == 0), alive & (side == 1)
+    o = {'t_alive': t_m.sum(1), 'ct_alive': ct_m.sum(1)}
+    o['alive_diff'] = o['t_alive'] - o['ct_alive']
+    o['t_hp'], o['ct_hp'] = (hp * t_m).sum(1), (hp * ct_m).sum(1)
+    o['t_armor'], o['ct_armor'] = ((armor > 0) & t_m).sum(1), ((armor > 0) & ct_m).sum(1)
+    o['t_helmets'], o['ct_helmets'] = (helmet & t_m).sum(1), (helmet & ct_m).sum(1)
+    o['t_equip'], o['ct_equip'] = (equip * t_m).sum(1), (equip * ct_m).sum(1)
+    tot = o['t_equip'] + o['ct_equip']
+    o['equip_share'] = np.where(tot > 0, o['t_equip'] / np.where(tot > 0, tot, 1), 0.5)
+    o['ct_kits'] = (kit & ct_m).sum(1)
+    with np.errstate(invalid='ignore'):
+        for c, m in (('bomb_dist_t', t_m), ('bomb_dist_ct', ct_m)):
+            v = np.where(m, bomb_d, np.inf).min(1)
+            o[c] = np.where(np.isfinite(v), v, np.nan)
+    return o
+
+
+def frame_state(tables, map_name):
+    """(features, W, bomb_d): one feature row per frame (round_num, tick, FEATURES, y), the per-player arrays
+    the team features came from (tracecore.models.wpa changes them to score what-if states) and each
+    player's distance to the planted bomb."""
     ticks, rnd, W = _frames_wide(tables['frames'])
     if not len(ticks):
-        return pd.DataFrame(columns=['round_num', 'tick', 'y'] + FEATURES)
+        return pd.DataFrame(columns=['round_num', 'tick', 'y'] + FEATURES), W, np.zeros((0, 10))
     rounds = tables['rounds'].set_index('round_num')
-    alive, side = W['alive'], W['side']
-    t_m, ct_m = alive & (side == 0), alive & (side == 1)
     out = pd.DataFrame({'round_num': rnd, 'tick': ticks})
-    out['t_alive'], out['ct_alive'] = t_m.sum(1), ct_m.sum(1)
-    out['alive_diff'] = out.t_alive - out.ct_alive
-    for name, key in (('hp', 'hp'), ('equip', 'equip')):
-        out['t_' + name] = (W[key] * t_m).sum(1)
-        out['ct_' + name] = (W[key] * ct_m).sum(1)
-    out['t_armor'], out['ct_armor'] = ((W['armor'] > 0) & t_m).sum(1), ((W['armor'] > 0) & ct_m).sum(1)
-    out['t_helmets'], out['ct_helmets'] = (W['helmet'] & t_m).sum(1), (W['helmet'] & ct_m).sum(1)
-    tot = out.t_equip + out.ct_equip
-    out['equip_share'] = np.where(tot > 0, out.t_equip / tot.where(tot > 0, 1), 0.5)
-    out['ct_kits'] = (W['kit'] & ct_m).sum(1)
     out['clock_s'] = W['clock']
 
     plant = pd.to_numeric(pd.Series(rnd).map(rounds['plant_tick']), errors='coerce').to_numpy(float)
@@ -98,14 +112,18 @@ def frame_features(tables, map_name):
             s = int(ev.slot)
             sel = rows[ticks[rows] >= ev.tick]
             bx[sel], by[sel], bz[sel] = W['x'][at, s], W['y'][at, s], W['z'][at, s]
-    d = np.sqrt((W['x'] - bx[:, None]) ** 2 + (W['y'] - by[:, None]) ** 2 + (W['z'] - bz[:, None]) ** 2)
-    out['bomb_dist_t'] = np.where(t_m, d, np.inf).min(1)
-    out['bomb_dist_ct'] = np.where(ct_m, d, np.inf).min(1)
-    for c in ('bomb_dist_t', 'bomb_dist_ct'):
-        out[c] = out[c].where(np.isfinite(out[c]) & planted, np.nan)
+    bomb_d = np.sqrt((W['x'] - bx[:, None]) ** 2 + (W['y'] - by[:, None]) ** 2 + (W['z'] - bz[:, None]) ** 2)
+    bomb_d = np.where(planted[:, None], bomb_d, np.nan)
+    for c, v in team_block(W['alive'], W['side'], W['hp'], W['armor'], W['helmet'], W['kit'], W['equip'], bomb_d).items():
+        out[c] = v
     out['map_code'] = MAPS.index(map_name) if map_name in MAPS else -1
     out['y'] = pd.Series(rnd).map(rounds['winner_side']).eq(0).astype(int).to_numpy()
-    return out
+    return out[['round_num', 'tick'] + FEATURES + ['y']], W, bomb_d
+
+
+def frame_features(tables, map_name):
+    """One row per frame: round_num, tick, the FEATURES and y (1 = T won the round)."""
+    return frame_state(tables, map_name)[0]
 
 
 # ---- training data ------------------------------------------------------------------------------
