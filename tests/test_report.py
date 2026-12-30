@@ -65,6 +65,28 @@ def test_tools_read_the_match_tables():
     assert 'team_history' not in [s['function']['name'] for s in tools.schemas()]
     ctx = tools.context()
     assert ctx.startswith('Match: FengDa Gaming vs Lastbullet on Mirage.') and 'Lastbullet beat FengDa Gaming 13-4' in ctx
+    # without a win model there are no moments to offer
+    assert 'moments' not in [s['function']['name'] for s in tools.schemas()]
+    assert tools.call('moments', {})['note'] == 'no win-probability model for this match'
+
+
+@pytest.mark.skipif(not HAVE_STORE, reason='Match14 store not available')
+def test_tools_give_impact_and_the_moments():
+    from tracecore.insights.__main__ import match_data
+    from tracecore.models import winprob
+    if winprob.load() is None:
+        pytest.skip('no win probability model')
+    data = match_data(MATCH)
+    tools = MatchTools(data, match_findings(data))
+    assert 'moments' in [s['function']['name'] for s in tools.schemas()]
+    mo = tools.call('moments', {})
+    assert mo['highlights'] and mo['mistakes'] and all(h['what'] and h['round'] >= 1 for h in mo['highlights'])
+    top = data['impact'].sort_values('impact').iloc[-1]
+    name = tools.c.pname[int(top.slot)]
+    assert tools.call('player_stats', {'player': name})['impact_per_round'] == round(float(top.impact), 1)
+    assert all(h['player'] == name for h in tools.call('moments', {'player': name})['highlights'])
+    ctx = tools.context()
+    assert 'impact: percentage points of round win chance' in ctx and 'impact %s' % round(float(top.impact), 1) in ctx
 
 
 def test_guard_needs_the_datas_numbers_real_rounds_and_citations():

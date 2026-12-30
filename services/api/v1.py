@@ -209,7 +209,7 @@ def match_heatmap(match_id: str, side: int | None = None, slot: int | None = Non
             'levels': {str(lv): spatial.to_grid(cells, bins, lv).astype(int).tolist() for lv in levels}}
 
 
-REPLAY_TABLES = ('frames', 'rounds', 'roster', 'kills', 'utility', 'grenades', 'bomb', 'visibility')
+REPLAY_TABLES = ('frames', 'rounds', 'roster', 'kills', 'damage', 'utility', 'grenades', 'bomb', 'visibility')
 REPLAY_REQUIRED = {'frames', 'rounds', 'roster'}
 
 
@@ -233,6 +233,7 @@ def _winprob(match_id, store_prefix, parser_version, map_name, model_version):
     """Win probability through the match: the series saved during processing (when it is from this
     model version), else computed now from the store. Returns (series, kill swings)."""
     from tracecore.models import winprob as W
+    from tracecore.models import wpa as WPA
     m = Match(id=uuid.UUID(match_id), store_prefix=store_prefix)
     tables = _replay_tables(match_id, store_prefix, parser_version)
     series = None
@@ -244,7 +245,85 @@ def _winprob(match_id, store_prefix, parser_version, map_name, model_version):
         pass
     if series is None:
         series = W.match_series(tables, map_name)
-    return series, W.kill_swings(series, tables.get('kills'))
+    return series, WPA.swings(_wpa(match_id, store_prefix, parser_version, map_name, model_version)['events'])
+
+
+@lru_cache(maxsize=16)
+def _wpa(match_id, store_prefix, parser_version, map_name, model_version):
+    """Win probability added (tracecore.models.wpa): every kill, hit, plant and defuse with its exact change,
+    credit per player and the parts of every round."""
+    from tracecore.models import wpa as WPA
+    return WPA.match_wpa(_replay_tables(match_id, store_prefix, parser_version), map_name)
+
+
+def _names(tables):
+    r = tables['roster']
+    return dict(zip(r.slot.astype(int), r.name)), dict(zip(r.team_id, r.team_name)) if 'team_name' in r else {}
+
+
+def _side_team(tables):
+    """(round, side) -> team name, from the rounds table (sides swap at half time and in overtime)."""
+    rounds = tables['rounds'].set_index('round_num')
+    teams = _names(tables)[1]
+    def f(rnd, side):
+        col = 't_team_id' if side == 0 else 'ct_team_id'
+        tid = rounds[col].get(rnd) if col in rounds else None
+        return teams.get(tid, 'T' if side == 0 else 'CT')
+    return f
+
+
+@router.get('/matches/{match_id}/impact')
+def match_impact(match_id: str, ctx: Ctx = Depends(org_ctx('view'))):
+    """Win probability added per player (impact = points of round win chance added per round, with its parts:
+    kills, deaths, assists, damage, plants, defuses) and what every round's events added for each side."""
+    from tracecore.models import winprob as W
+    model = W.load()
+    if model is None:
+        raise HTTPException(404, 'win probability model not trained on this server')
+    with session_scope() as s:
+        m = _ready_match(s, match_id, ctx)
+        key = (str(m.id), m.store_prefix, m.parser_version, m.map_name)
+    w = _wpa(*key, W.model_id(model))
+    names = _names(_replay_tables(*key[:3]))[0]
+    players = w['players'].assign(name=lambda d: d.slot.map(names)).sort_values('impact', ascending=False)
+    return {'model': {'name': 'winprob', 'version': W.model_id(model)}, 'players': _records(players),
+            'rounds': _records(w['rounds'])}
+
+
+@lru_cache(maxsize=16)
+def _moments(match_id, store_prefix, parser_version, map_name, win_id, threat_id):
+    """Highlights and mistakes (tracecore.insights.moments) with their one-line descriptions."""
+    from tracecore.insights import moments as MO
+    from tracecore.models import threat
+    tables = _replay_tables(match_id, store_prefix, parser_version)
+    w = _wpa(match_id, store_prefix, parser_version, map_name, win_id)
+    m = Match(id=uuid.UUID(match_id), store_prefix=store_prefix)
+    try:
+        pr = _store_table(m, 'analytics/player_rounds.parquet')
+    except HTTPException:
+        pr = None
+    names = _names(tables)[0]
+    h = MO.highlights(tables, w, player_rounds=pr)
+    mi = MO.mistakes(tables, w, threat.load() if threat_id and 'visibility' in tables else None, map_name)
+    return MO.annotate(h, mi, lambda s: names.get(int(s), 'slot %s' % s), _side_team(tables))
+
+
+@router.get('/matches/{match_id}/moments')
+def match_moments(match_id: str, ctx: Ctx = Depends(org_ctx('view'))):
+    """The best moments of the match (multi-kills, clutches, rare kills, close defuses) and the costliest
+    mistakes (isolated deaths, trades not taken, grenades left unused, rounds lost from a lead), each with its
+    round, time in the round and the change in round win chance."""
+    from tracecore.models import threat, winprob as W
+    model = W.load()
+    if model is None:
+        raise HTTPException(404, 'win probability model not trained on this server')
+    tm = threat.load()
+    with session_scope() as s:
+        m = _ready_match(s, match_id, ctx)
+        key = (str(m.id), m.store_prefix, m.parser_version, m.map_name)
+    h, mi = _moments(*key, W.model_id(model), threat.model_id(tm) if tm else None)
+    return {'highlights': _records(h), 'mistakes': _records(mi.head(40)), 'mistake_counts': _records(
+        mi.groupby(['slot', 'kind']).size().rename('count').reset_index()) if len(mi) else []}
 
 
 @router.get('/matches/{match_id}/winprob')
@@ -281,6 +360,11 @@ def _match_data(match_id, store_prefix, parser_version, map_name, team_names, mo
     win_id, threat_id = model_ids
     if win_id:
         data['series'], data['swings'] = _winprob(match_id, store_prefix, parser_version, map_name, win_id)
+        try:
+            data['impact'] = _wpa(match_id, store_prefix, parser_version, map_name, win_id)['players']
+            data['highlights'], data['mistakes'] = _moments(match_id, store_prefix, parser_version, map_name, win_id, threat_id)
+        except HTTPException:
+            pass  # no replay tables for this match
     if threat_id:
         try:
             data['deaths'] = _threat(match_id, store_prefix, parser_version, map_name, threat_id)[0]

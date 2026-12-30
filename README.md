@@ -98,6 +98,8 @@ python -m tracecore.models winprob train   # round win probability -> models/win
 python -m tracecore.models threat train    # player threat, four heads -> models/threat_v3/, then the promotion gate
 python -m tracecore.models threat dense    # every frame of the test matches: alerts, lead time, false alerts (v2 vs v3)
 python -m tracecore.models threat report   # the saved evaluation (test metrics, by map and round phase)
+python -m tracecore.models wpa evaluate    # WPA on every corpus map: per-kill check, outcomes, stability
+python -m tracecore.models wpa moments     # highlights and mistakes on every corpus map, plus rating sheets
 ```
 
 Both are trained on the 465-map pro corpus with a **time-based split by game build**: builds below 14141
@@ -127,6 +129,30 @@ validation maps it was not fitted on; for both models it did not, so the raw Lig
   of validation player-frames reach: v3 warns before 80.8% of deaths (v2 80.6%), a median 1.9 s ahead,
   with 17.0 false alerts per round against v2's 19.8.
 
+### Win probability added (WPA), highlights and mistakes
+
+- **WPA** (`tracecore.models.wpa`): every kill, damage hit, plant, defuse and explosion gets the exact change
+  it made to the round win chance. The win model scores the state just before the event and the same state with
+  the event applied; events in the same frame gap are applied one after another, so two kills in the same half
+  second each get their own change. A kill's change goes 75% to the killer and 25% to the assister (100% with no
+  assist); the victim takes their team's change; damage goes to the attacker, a plant to the planter, a defuse to
+  the defuser. **Impact** is a player's WPA per round, in points of round win chance.
+- **Highlights** (`tracecore.insights.moments`): multi-kills and big single kills ranked by WPA, with extra weight
+  for quick sequences and rare kills (no-scope, wallbang, through smoke, blind, in the air, collateral, knife, zeus,
+  ace); clutches won (the clutch kills count only for the clutch); defuses with under 3 s left.
+- **Mistakes**, each costed by the win chance lost: died alone (no teammate within 1,000 units, not traded, with
+  the threat model's risk with a teammate close), trade not taken (a teammate had a clear line to the killer within
+  3 s and did not take the trade), died with 2+ grenades unused in a lost round, and rounds lost from 85%+ after the team
+  gained 20+ points in the round. These are moments to review, not proven errors: on the corpus they fire about
+  56 times a map, and isolated deaths cost no more win chance than other deaths (18.6 vs 18.5 points).
+- **On the corpus** (465 maps, `data/model_data/wpa_eval.json`): a kill alone in its half second gets the old
+  swing (correlation 0.941); of kill pairs under half a second apart, the old 0.5 s series gave both the same
+  swing 50% of the time, WPA 7.6%. Impact is **not** a better cross-match rating: over 200 random split halves of
+  166 players with 6+ maps it is less stable than kills per round (Spearman 0.29 vs 0.43), and at team level it
+  tracks round-win share no better than kills minus deaths (0.927 vs 0.937). It describes what a player added in
+  one match; scouting keeps the box-score stats. The kill (0.45) and damage (0.55) parts are stable; the death
+  share (0.17) is where the noise is.
+
 ### Evaluation harness and registry
 
 `tracecore.models.evaluate` holds the metrics (log-loss, Brier, ECE, reliability, PR-AUC, alerts with
@@ -144,8 +170,8 @@ The win model meets both (`models/winprob_v2/meta.json`, `calibration_check`).
 points, each linked to its rounds and a replay moment, plus every finding behind them
 (`tracecore.insights`). Rules read the exact analytics, the win-probability series and the threat
 report: side splits, opening duels, pistols, buys and anti-ecos, plants and retakes, trades, streaks,
-utility, the player of the match (with win probability added by their kills), clutches, multi-kills,
-the biggest swing, rounds lost from a winning position and deaths not seen coming. Each finding states
+utility, the player of the match (with their impact), clutches, multi-kills, the biggest swing, rounds
+lost from a winning position, deaths not seen coming, the costliest mistakes and mistakes a player repeats. Each finding states
 only numbers it carries.
 
 A plain template writes the summary, so it needs no LLM and viewing a match never calls one.
@@ -156,8 +182,8 @@ On request (owners and analysts, **Write AI report** on the match page), an LLM 
 decided the match, the key players, what each team should work on (`tracecore.insights.report`).
 
 - It gets the result, who won each round, every team's and player's stats and every finding, and can call
-  read-only tools for more: any round in detail, the biggest win-probability swings, the threat report, and a
-  team's past matches (this organisation's or the pro corpus).
+  read-only tools for more: any round in detail, the biggest win-probability swings, the highlights and
+  costliest mistakes, the threat report, and a team's past matches (this organisation's or the pro corpus).
 - The check: every number must appear in the data, with the team or player the data gives it to, and no comparison
   word (double, twice as) the data does not use; every round it cites as `[R5]` must exist and becomes a link to the
   replay. A sentence that fails is left out when the rest still makes a report; otherwise the report is sent back
@@ -298,6 +324,8 @@ token is returned by sign-in). With several organisations, pick one with the `X-
 | `GET` | `/api/v1/matches/{id}/heatmap` | position heatmap grid (`side`, `slot`, `phase`, `bins`) |
 | `GET` | `/api/v1/matches/{id}/rounds/{n}/replay` | one round for the 2D replay (radar positions and state of the 10 players every frame, kills, utility, bomb; `frames.risk` = each player's death risk when the threat model is installed) |
 | `GET` | `/api/v1/matches/{id}/winprob` | T win probability through every round (about two points a second) and the kills that moved it most |
+| `GET` | `/api/v1/matches/{id}/impact` | win probability added per player (impact per round, with kills, deaths, assists, damage, plants, defuses) and what each round's events added per side |
+| `GET` | `/api/v1/matches/{id}/moments` | highlights and the costliest mistakes, each with round, time, change in win chance and a one-line text |
 | `GET` | `/api/v1/matches/{id}/threat` | every death with the risk the threat model gave one second before; per player average risk and deaths not seen coming |
 | `GET` | `/api/v1/matches/{id}/report` | the saved AI report, and whether a provider is configured |
 | `POST` | `/api/v1/matches/{id}/report` | write the AI report (owners, analysts); `?refresh=true` writes it again |

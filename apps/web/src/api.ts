@@ -174,6 +174,25 @@ export interface WinProb {
   top_swings: Swing[];
 }
 
+export interface ImpactPlayer {
+  slot: number; name: string; wpa: number; impact: number;
+  wpa_kill?: number; wpa_death?: number; wpa_assist?: number; wpa_damage?: number; wpa_plant?: number; wpa_defuse?: number;
+}
+export interface Impact {
+  model: { name: string; version: string };
+  players: ImpactPlayer[];
+  rounds: { round_num: number; side: number; start: number; result: number; kill: number; damage: number; plant: number; defuse: number; other: number }[];
+}
+export interface Highlight {
+  round_num: number; kind: 'multi_kill' | 'kill' | 'clutch' | 'defuse'; slot: number; name: string; side: number;
+  t_start: number | null; kills: number; swing: number; score: number; tags: string[]; vs: number | null; text: string;
+}
+export interface Mistake {
+  round_num: number; tick: number; t: number; kind: 'isolated_death' | 'trade_missed' | 'died_with_utility' | 'lost_from_lead';
+  slot: number | null; name: string | null; side: number; cost: number; text: string; detail: Record<string, number>;
+}
+export interface Moments { highlights: Highlight[]; mistakes: Mistake[]; mistake_counts: { slot: number; kind: string; count: number }[] }
+
 export interface ThreatDeath {
   round_num: number; tick: number; t: number; victim_slot: number; attacker_slot: number | null;
   weapon: string | null; risk_before: number; risk_peak_5s: number;

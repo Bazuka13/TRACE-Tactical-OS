@@ -110,3 +110,55 @@ def test_one_moment_is_told_once():
           mk('clutch', 0.8, 1), mk('big_swing', 0.7, 1), mk('thrown_rounds', 0.6, 3)]
     ids = [p['id'] for p in template_summary(fs)['points']]
     assert ids == ['clutch', 'thrown_rounds']  # the swing that made the round-1 clutch is the same story
+
+
+def _mistake_ctx(rows):
+    c = type('C', (), {})()
+    c.mistakes = pd.DataFrame(rows, columns=['round_num', 't', 'kind', 'slot', 'side', 'cost', 'text'])
+    c.pteam = {0: 0, 1: 0, 5: 1}
+    c.pname = {0: 'ropz', 1: 'broky', 5: 'zont1x'}
+    c.tn = lambda t: ['FaZe', 'Spirit'][int(t)]
+    return c
+
+
+def test_mistakes_name_the_costliest_and_the_repeated():
+    rows = [(3, 40.0, 'trade_missed', 0, 0, 0.22, 'ropz had a clear line to zont1x within 3 s of broky dying and did not trade'),
+            (5, 20.0, 'isolated_death', 1, 0, 0.12, 'broky died alone, 1800 units from the nearest teammate, and was not traded'),
+            (7, 30.0, 'isolated_death', 1, 1, 0.09, 'broky died alone, 1500 units from the nearest teammate, and was not traded'),
+            (9, 25.0, 'isolated_death', 1, 1, 0.05, 'broky died alone, 1200 units from the nearest teammate, and was not traded'),
+            (9, 70.0, 'lost_from_lead', None, 1, 0.9, 'Spirit lost the round from a 90% chance'),
+            (4, 50.0, 'died_with_utility', 5, 1, 0.08, 'zont1x died with 3 grenades unused')]
+    out = {f.id: f for f in F.mistakes(_mistake_ctx(rows))}
+    assert set(out) == {'costly_mistakes', 'mistake_pattern'}   # Spirit: none above 15 points; lost leads are thrown_rounds
+    cm = out['costly_mistakes']
+    assert cm.team_id == 0 and cm.rounds == [3] and cm.moment == {'round': 3, 't': 36.0} and cm.facts['worst_cost_pts'] == 22
+    assert cm.text == ('Mistakes that cost FaZe the most round win chance: ropz had a clear line to zont1x within 3 s of broky '
+                       'dying and did not trade in round 3 (22 points).')
+    mp = out['mistake_pattern']
+    assert mp.slot == 1 and mp.facts == {'kind': 'isolated_death', 'times': 3, 'cost_pts': 26} and mp.rounds == [5, 7, 9]
+    assert mp.text == 'broky died alone, far from every teammate and not traded, 3 times (rounds 5, 7, 9).'
+    assert all(numbers_ok(f.text, [f]) for f in out.values())
+    assert F.mistakes(_mistake_ctx([])) == []
+
+
+def test_player_of_the_match_uses_the_full_wpa_when_given():
+    c = type('C', (), {})()
+    c.impact = pd.DataFrame({'slot': [0, 1], 'wpa': [1.2, -0.3], 'impact': [7.06, -1.76]})
+    c.pteam, c.swings = {0: 0, 1: 1}, None
+    assert F.wpa(c) == {0: 1.2, 1: -0.3}
+
+
+@pytest.mark.skipif(not HAVE_STORE, reason='Match14 store not available')
+def test_findings_with_wpa_and_moments_on_a_real_match():
+    from tracecore.insights.__main__ import match_data
+    from tracecore.models import winprob
+    if winprob.load() is None:
+        pytest.skip('no win probability model')
+    data = match_data(MATCH)
+    assert {'impact', 'highlights', 'mistakes'} <= set(data) and data['highlights'].text.notna().all()
+    fs = match_findings(data)
+    star = next(f for f in fs if f.id == 'star')
+    assert 'impact_per_round' in star.facts and 'per round' in star.text
+    for f in fs:
+        assert numbers_ok(f.text, [f]), f.text
+        assert set(f.rounds) <= set(data['rounds'].round_num)

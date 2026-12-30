@@ -27,8 +27,11 @@ def _load_env():
 
 
 def match_data(mid):
-    """What the API gives the agent, built from a local store: analytics, win-probability swings, threat report."""
+    """What the API gives the agent, built from a local store: analytics, win probability (series, swings, WPA,
+    highlights and mistakes), threat report."""
     from tracecore import analytics
+    from tracecore.insights import moments as MO
+    from tracecore.models import wpa as WPA
     from tracecore.models import threat as T
     from tracecore.models import winprob as W
     from tracecore.parse import store
@@ -37,13 +40,18 @@ def match_data(mid):
     for n in ('players', 'rounds', 'teams', 'player_rounds'):
         data[n] = analytics.load(mid, n)
     tables = {}
-    for t in ('frames', 'rounds', 'roster', 'kills', 'utility', 'grenades', 'bomb', 'visibility'):
+    for t in ('frames', 'rounds', 'roster', 'kills', 'damage', 'utility', 'grenades', 'bomb', 'visibility'):
         df = store.load_table(mid, t)  # empty when the store has no such file
         if len(df):
             tables[t] = df
     if W.load() is not None:
         data['series'] = W.match_series(tables, meta['map_name'])
-        data['swings'] = W.kill_swings(data['series'], tables.get('kills'))
+        w = WPA.match_wpa(tables, meta['map_name'])
+        data['swings'], data['impact'] = WPA.swings(w['events']), w['players']
+        names = dict(zip(tables['roster'].slot.astype(int), tables['roster'].name))
+        h = MO.highlights(tables, w, player_rounds=data['player_rounds'])
+        mi = MO.mistakes(tables, w, T.load() if 'visibility' in tables else None, meta['map_name'])
+        data['highlights'], data['mistakes'] = MO.annotate(h, mi, lambda s: names.get(int(s), '?'))
     if T.load() is not None and 'visibility' in tables:
         data['deaths'] = T.death_report(T.match_risk(tables, meta['map_name']), tables.get('kills'))
     return data

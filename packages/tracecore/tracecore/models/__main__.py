@@ -4,6 +4,7 @@
    python -m tracecore.models winprob train [--rebuild]   round win probability (M1)
    python -m tracecore.models threat train [--rebuild]    player threat v3: four heads, promotion gate (M2, M3)
    python -m tracecore.models threat dense                every-frame alert evaluation of production vs v3
+   python -m tracecore.models wpa evaluate                WPA on the corpus: split kills, outcomes, stability (M8)
    python -m tracecore.models <model> report              print the saved evaluation
 """
 import argparse
@@ -18,6 +19,7 @@ from tracecore.config import DATA
 from tracecore.models import evaluate as EV
 from tracecore.models import threat as TH
 from tracecore.models import winprob as W
+from tracecore.models import wpa as WPA
 
 CACHE = DATA / 'model_data'
 
@@ -231,6 +233,188 @@ def dense_threat(split='test', ring=0.15):
     return out
 
 
+def _wpa_tables(match_id):
+    from tracecore.parse import store
+    return {n: store.load_table(match_id, n) for n in ('frames', 'rounds', 'bomb', 'kills', 'damage')}
+
+
+def _split_half(rows, metrics, min_maps=6, repeats=200, seed=0):
+    """Stability: Spearman correlation of each metric between two random halves of each player's maps (players with
+    min_maps or more), over `repeats` random splits. Each half's metric is over all its rounds (per-round metrics
+    weighted by rounds). Returns {metric: {mean, p5, p95}}, the share of splits where impact beat KPR, players."""
+    from scipy.stats import spearmanr
+    r = rows[rows.groupby('steamid').match_id.transform('size') >= min_maps].copy()
+    rng = np.random.default_rng(seed)
+    res = {m: [] for m in metrics}
+    for _ in range(repeats):
+        r['half'] = r.groupby('steamid').match_id.transform(lambda s: rng.permutation(len(s)) % 2)
+        for m in metrics:
+            w = r.assign(x=r[m] * r.rounds).groupby(['steamid', 'half']).agg(x=('x', 'sum'), n=('rounds', 'sum'))
+            v = (w.x / w.n).unstack('half').dropna()
+            res[m].append(spearmanr(v[0], v[1]).statistic)
+    out = {m: {'mean': round(float(np.mean(v)), 3), 'p5': round(float(np.quantile(v, 0.05)), 3),
+               'p95': round(float(np.quantile(v, 0.95)), 3)} for m, v in res.items()}
+    beat = float(np.mean(np.array(res['impact']) > np.array(res['kpr']))) if 'kpr' in res else None
+    return out, beat, int(r.steamid.nunique())
+
+
+def _outcomes(T, metrics=('impact', 'kd_pr', 'adr'), boots=2000, seed=0):
+    """Pearson correlation of each team-map metric with the team's round win share, and a paired bootstrap over
+    maps of impact minus K-D per round."""
+    out = {m: round(float(T[m].corr(T.win_share)), 3) for m in metrics}
+    rng = np.random.default_rng(seed)
+    by = T.set_index('match_id')
+    maps = T.match_id.unique()
+    d = []
+    for _ in range(boots):
+        s = by.loc[rng.choice(maps, len(maps))]
+        d.append(s.impact.corr(s.win_share) - s.kd_pr.corr(s.win_share))
+    lo, hi = np.quantile(d, [0.025, 0.975])
+    out['impact_minus_kd_pr'] = {'mean': round(float(np.mean(d)), 3), 'ci95': [round(float(lo), 3), round(float(hi), 3)]}
+    return out
+
+
+def _same_swing(K, tol=0.005):
+    """Consecutive kills less than 0.5 s apart in a round: how often both got the same swing (old vs WPA)."""
+    K = K.sort_values(['match_id', 'round_num', 'tick'])
+    g = K.groupby(['match_id', 'round_num'])
+    nxt = pd.DataFrame({'dt': g.tick.shift(-1) - K.tick, 'old2': g.swing_old.shift(-1), 'new2': g.swing.shift(-1)})
+    pr = K.join(nxt)[lambda d: d.dt <= W.TICK_RATE // 2]
+    return {'pairs_under_half_second': len(pr),
+            'pairs_same_swing_old': round(float(((pr.swing_old - pr.old2).abs() < tol).mean()), 3),
+            'pairs_same_swing_wpa': round(float(((pr.swing - pr.new2).abs() < tol).mean()), 3)}
+
+
+def evaluate_wpa():
+    """WPA for every corpus map with the production win model, then:
+    - kills in the same half second: the old 0.5 s series gave each the combined swing; WPA splits it;
+    - outcomes: per team and map, round-win share against mean impact, kills minus deaths per round and ADR;
+    - stability: split-half Spearman correlation per player (6+ maps) of impact, KPR, ADR, KAST, K-D per round."""
+    from tracecore import analytics
+    t0 = time.time()
+    idx = W.corpus_index()
+    model = W.load()
+    players, teams, pairs = [], [], []
+    for i, r in enumerate(idx.itertuples(), 1):
+        try:
+            tb = _wpa_tables(r.match_id)
+            out = WPA.match_wpa(tb, r.map_name, model)
+            ap = analytics.load(r.match_id, 'players')
+            at = analytics.load(r.match_id, 'teams')
+        except Exception as e:  # noqa: BLE001
+            print('  skip %s: %s' % (r.match_id[:60], e))
+            continue
+        pw = ap.merge(out['players'], on='slot', how='left').fillna({'wpa': 0.0, 'impact': 0.0})
+        pw = pw.assign(match_id=r.match_id, build=r.build, split=r.split, map_name=r.map_name,
+                       kd_pr=(pw.kills - pw.deaths) / pw.rounds.clip(lower=1))
+        players.append(pw[['match_id', 'build', 'split', 'map_name', 'steamid', 'name', 'team_id', 'rounds', 'wpa',
+                           'impact', 'kpr', 'adr', 'kast_pct', 'kd_pr'] + [c for c in pw if c.startswith('wpa_')]])
+        tm = pw.groupby('team_id').agg(impact=('impact', 'mean'), kd_pr=('kd_pr', 'mean'), adr=('adr', 'mean'))
+        tm = tm.join(at.set_index('team_id')[['rounds', 'rounds_won']]).reset_index()
+        teams.append(tm.assign(match_id=r.match_id, win_share=tm.rounds_won / tm.rounds))
+        if r.split == 'test':  # old swings (0.5 s series) against WPA for kills sharing a half second
+            old = W.kill_swings(W.match_series(tb, r.map_name, model), tb['kills'])
+            new = WPA.swings(out['events'])
+            m = old.merge(new, on=['round_num', 'tick', 'victim_slot'], suffixes=('_old', ''))
+            m = m.sort_values(['round_num', 'tick'])
+            close = (m.groupby('round_num').tick.diff().le(W.TICK_RATE // 2)
+                     | m.groupby('round_num').tick.diff(-1).ge(-(W.TICK_RATE // 2)))
+            pairs.append(m.assign(close=close.to_numpy(), match_id=r.match_id))
+        if i % 50 == 0:
+            print('  %d/%d maps (%.0f s)' % (i, len(idx), time.time() - t0))
+    P, T = pd.concat(players, ignore_index=True), pd.concat(teams, ignore_index=True)
+    K = pd.concat(pairs, ignore_index=True)
+    CACHE.mkdir(parents=True, exist_ok=True)
+    P.to_parquet(CACHE / 'wpa_players.parquet', index=False)
+    alone, close = K[~K.close], K[K.close]
+    res = {'maps': int(P.match_id.nunique()), 'player_maps': len(P),
+           'kills_test': {'kills': len(K), 'alone_in_half_second': len(alone), 'sharing_half_second': len(close),
+                          'alone_median_abs_diff': round(float((alone.swing - alone.swing_old).abs().median()), 4),
+                          'alone_corr': round(float(np.corrcoef(alone.swing, alone.swing_old)[0, 1]), 3),
+                          'sharing_median_abs_diff': round(float((close.swing - close.swing_old).abs().median()), 4),
+                          **_same_swing(K)},
+           'outcomes_team_map_pearson': _outcomes(T)}
+    # stability of impact and of its parts (points of win chance per round from kills, deaths, damage, plants and
+    # defuses) against the box-score stats
+    parts = {'impact_kill': ['wpa_kill'], 'impact_death': ['wpa_death'], 'impact_damage': ['wpa_damage'],
+             'impact_plant_defuse': ['wpa_plant', 'wpa_defuse']}
+    S = P.copy()
+    for name, cols in parts.items():
+        S[name] = 100 * S[[c for c in cols if c in S]].fillna(0.0).sum(axis=1) / S.rounds.clip(lower=1)
+    stab, beat, n = _split_half(S, ['impact', 'kpr', 'adr', 'kast_pct', 'kd_pr', *parts])
+    res['stability_split_half_spearman'] = stab
+    res['stability_players'] = n
+    res['stability_splits_impact_beat_kpr'] = round(beat, 3)
+    out = res['outcomes_team_map_pearson']
+    res['exit_check'] = {'same_half_second_kills_split': res['kills_test']['pairs_same_swing_wpa'] < res['kills_test']['pairs_same_swing_old'],
+                         'impact_more_stable_than_kpr': stab['impact']['mean'] > stab['kpr']['mean'],
+                         'impact_tracks_outcomes_better_than_kd': out['impact_minus_kd_pr']['ci95'][0] > 0}
+    T.to_parquet(CACHE / 'wpa_teams.parquet', index=False)
+    print(json.dumps(res, indent=2))
+    (CACHE / 'wpa_eval.json').write_text(json.dumps(res, indent=2), encoding='utf-8')
+    print('saved %s (%.0f s)' % (CACHE / 'wpa_eval.json', time.time() - t0))
+    return res
+
+
+def evaluate_moments(sheet_maps=4):
+    """Highlights and mistakes on every corpus map (without the threat counterfactual, which only adds a detail):
+    how often each kind fires per map, its average cost or swing, and whether isolated deaths cost more than the
+    other deaths. Writes rating sheets (CSV) for a human to rate the top moments of a few test maps."""
+    from tracecore import analytics
+    from tracecore.insights import moments as MO
+    from tracecore.parse import store
+    idx = W.corpus_index()
+    model = W.load()
+    if model is None:
+        sys.exit('train the win probability model first')
+    H, M, D = [], [], []
+    t0 = time.time()
+    sheets = set(idx[idx.split == 'test'].sort_values('match_id').match_id.head(sheet_maps))
+    for i, r in enumerate(idx.itertuples(), 1):
+        try:
+            tb = _wpa_tables(r.match_id)
+            tb['roster'] = store.load_table(r.match_id, 'roster')
+            tb['visibility'] = store.load_table(r.match_id, 'visibility')
+            w = WPA.match_wpa(tb, r.map_name, model)
+            h = MO.highlights(tb, w, player_rounds=analytics.load(r.match_id, 'player_rounds'))
+            m = MO.mistakes(tb, w, None, r.map_name)
+        except Exception as e:  # noqa: BLE001
+            print('  skip %s: %s' % (r.match_id[:60], e))
+            continue
+        if r.match_id in sheets:
+            names = dict(zip(tb['roster'].slot.astype(int), tb['roster'].name))
+            h2, m2 = MO.annotate(h, m, lambda s: names.get(int(s), '?'))
+            for kind, df, col in (('highlights', h2, 'swing'), ('mistakes', m2, 'cost')):
+                df[['round_num', 't_start' if kind == 'highlights' else 't', 'kind', 'text', col]].assign(
+                    match=r.match_id, rating_1_to_5='', comment='').to_csv(CACHE / ('rating_%s_%s.csv' % (kind, r.match_id[:40])), index=False)
+        H.append(h.assign(match_id=r.match_id)[['match_id', 'kind', 'swing', 'score']])
+        M.append(m.assign(match_id=r.match_id)[['match_id', 'round_num', 'tick', 'kind', 'cost']])
+        ev = w['events']
+        D.append(ev[ev.kind == 'kill'].assign(match_id=r.match_id, cost=lambda d: d.delta_t.abs())[['match_id', 'round_num', 'tick', 'cost']])
+        if i % 50 == 0:
+            print('  %d/%d maps (%.0f s)' % (i, len(idx), time.time() - t0))
+    H, M, D = pd.concat(H), pd.concat(M), pd.concat(D)
+    n = H.match_id.nunique()
+    iso = M[M.kind == 'isolated_death'][['match_id', 'round_num', 'tick']].assign(isolated=True)
+    D = D.merge(iso, on=['match_id', 'round_num', 'tick'], how='left')
+    D['isolated'] = D.isolated.eq(True)
+    # the mistake list keeps deaths that cost MIN_COST or more: compare with the other deaths above the same bar
+    D = D[D.cost >= MO.MIN_COST]
+    res = {'maps': int(n),
+           'highlights_per_map': {k: round(len(g) / n, 2) for k, g in H.groupby('kind')},
+           'highlight_mean_swing': {k: round(float(g.swing.mean()), 3) for k, g in H.groupby('kind')},
+           'mistakes_per_map': {k: round(len(g) / n, 2) for k, g in M.groupby('kind')},
+           'mistake_mean_cost': {k: round(float(g.cost.mean()), 3) for k, g in M.groupby('kind')},
+           'deaths_over_min_cost': {'isolated_mean_cost': round(float(D[D.isolated].cost.mean()), 3),
+                                    'other_mean_cost': round(float(D[~D.isolated].cost.mean()), 3),
+                                    'isolated': int(D.isolated.sum()), 'other': int((~D.isolated).sum())},
+           'rating_sheets': sorted(sheets)}
+    print(json.dumps(res, indent=2))
+    (CACHE / 'moments_eval.json').write_text(json.dumps(res, indent=2), encoding='utf-8')
+    print('saved %s (%.0f s)' % (CACHE / 'moments_eval.json', time.time() - t0))
+    return res
+
+
 def report(name):
     mod = W if name == 'winprob' else TH
     m = mod.load()
@@ -241,11 +425,13 @@ def report(name):
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(prog='python -m tracecore.models')
-    ap.add_argument('model', choices=['winprob', 'threat'])
-    ap.add_argument('action', choices=['train', 'report', 'dense'])
+    ap.add_argument('model', choices=['winprob', 'threat', 'wpa'])
+    ap.add_argument('action', choices=['train', 'report', 'dense', 'evaluate', 'moments'])
     ap.add_argument('--rebuild', action='store_true', help='recompute the feature dataset')
     a = ap.parse_args()
-    if a.action == 'report':
+    if a.model == 'wpa':
+        evaluate_moments() if a.action == 'moments' else evaluate_wpa()
+    elif a.action == 'report':
         report(a.model)
     elif a.action == 'dense':
         dense_threat()
